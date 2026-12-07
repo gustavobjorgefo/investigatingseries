@@ -1,0 +1,724 @@
+---
+title: "Investigating Series #6 – Cointegration: when two random walks belong together"
+subtitle: "Regress one random walk on another and the t-test finds a relationship nine times out of ten. Cointegration tells you when the relationship is real — as long as you use its own critical values."
+date: "2026-12-06"
+categories: [primer, cointegration, time-series]
+issue: 18
+draft: false
+---
+
+<!-- v1 — author's rewrite, revised 2026-12-01. -->
+
+```{python}
+#| label: setup
+#| include: false
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+from scipy.signal import lfilter
+from statsmodels.tsa.adfvalues import mackinnoncrit
+from statsmodels.tsa.stattools import coint
+
+ROOT = Path.cwd()
+while not (ROOT / "_quarto.yml").exists():
+    ROOT = ROOT.parent
+sys.path.insert(0, str(ROOT / "src"))
+
+from investigating.style import apply_style, theme, CATEGORICAL, LINE_STYLES, MARKERS, REFERENCE_LINE
+
+apply_style()
+
+# Math in figure labels ($\hat Z_t$, $\hat\beta_2$) in IBM Plex Sans too, not matplotlib's DejaVu Sans
+plt.rcParams.update({
+    "mathtext.fontset": "custom",
+    "mathtext.rm": "IBM Plex Sans",
+    "mathtext.it": "IBM Plex Sans:italic",
+    "mathtext.bf": "IBM Plex Sans:bold",
+})
+
+SEED = 2026
+rng = np.random.default_rng(SEED)
+YEAR = 250                                   # one year of trading days
+
+
+# --- Simulation helpers: one path per row, vectorized over paths -------------
+
+def ar1_paths(phi, n_paths, n_obs, sigma=1.0):
+    """AR(1) paths X_t = phi X_{t-1} + e_t. Stationary start if |phi| < 1; X_0 = 0 if phi = 1."""
+    e = rng.normal(0.0, sigma, (n_paths, n_obs))
+    if phi == 1:
+        return e.cumsum(axis=1)
+    x0 = rng.normal(0.0, sigma / np.sqrt(1 - phi**2), (n_paths, 1))
+    return lfilter([1.0], [1.0, -phi], e, axis=1, zi=phi * x0)[0]
+
+
+def df_stat(x, constant=True):
+    """Dickey-Fuller t-ratio of beta in dX_t = (alpha) + beta X_{t-1} + e_t, no lags, one value per row."""
+    dx, lag = np.diff(x, axis=1), x[:, :-1]
+    if constant:
+        lag = lag - lag.mean(axis=1, keepdims=True)
+        dx = dx - dx.mean(axis=1, keepdims=True)
+    sxx = (lag**2).sum(axis=1)
+    beta = (lag * dx).sum(axis=1) / sxx
+    resid = dx - beta[:, None] * lag
+    dof = dx.shape[1] - (2 if constant else 1)
+    return beta / np.sqrt((resid**2).sum(axis=1) / dof / sxx)
+
+
+def ols(y, x):
+    """OLS of y on a constant and x, per row: t-ratio of the slope, R², residuals."""
+    xc, yc = x - x.mean(axis=1, keepdims=True), y - y.mean(axis=1, keepdims=True)
+    sxx = (xc**2).sum(axis=1)
+    slope = (xc * yc).sum(axis=1) / sxx
+    resid = yc - slope[:, None] * xc
+    s2 = (resid**2).sum(axis=1) / (y.shape[1] - 2)
+    r2 = 1 - (resid**2).sum(axis=1) / (yc**2).sum(axis=1)
+    return slope / np.sqrt(s2 / sxx), r2, resid
+
+
+def half_life(phi):
+    """Periods for a deviation to halve in an AR(1): -ln 2 / ln(phi)."""
+    return -np.log(2) / np.log(phi)
+
+
+def num(x, decimals=2):
+    """Number for text, with a true minus sign."""
+    return f"{x:.{decimals}f}".replace("-", "−")
+
+
+def fmt_p(p):
+    """p-value for text and titles."""
+    return "< 0.001" if p < 0.001 else f"{p:.3f}"
+
+
+def df_crit(n, variables=1, level=0.05):
+    """MacKinnon (2010) critical value: variables=1 is the DF test, variables=2 the Engle-Granger test."""
+    return mackinnoncrit(N=variables, regression="c", nobs=n)[[0.01, 0.05, 0.10].index(level)]
+```
+
+```{python}
+#| label: simulations
+#| include: false
+
+# 1. AR(1): the same shocks, four persistence levels, one large shock
+N_AR, SHOCK_T, SHOCK_SIZE = YEAR, 20, 6.0
+PHIS_DEMO = [0.0, 0.5, 0.9, 0.99]
+shocks = rng.normal(size=N_AR)
+shocks[SHOCK_T] += SHOCK_SIZE
+ar_demo = {phi: lfilter([1.0], [1.0, -phi], shocks) for phi in PHIS_DEMO}
+
+# 2. Stochastic vs deterministic trend: same shocks, same drift
+DRIFT = 0.2
+t = np.arange(N_AR)
+e_trend = rng.normal(size=N_AR)
+stochastic = DRIFT * t + e_trend.cumsum()
+deterministic = DRIFT * t + 3 * e_trend
+detrended = {name: s - np.polyval(np.polyfit(t, s, 1), t)
+             for name, s in [("stochastic", stochastic), ("deterministic", deterministic)]}
+
+# 3. Spurious regression: OLS of one random walk on another, independent one,
+#    and the same regression on independent i.i.d. noise (the control), at every sample size
+R_SPUR = 5_000
+N_SPUR = [100, 250, 500, 1_000, 2_000]
+spurious = {}
+for n in N_SPUR:
+    t_stat, r2, _ = ols(ar1_paths(1, R_SPUR, n), ar1_paths(1, R_SPUR, n))
+    spurious[n] = {"t": t_stat, "reject": np.mean(np.abs(t_stat) > 1.96), "r2": np.median(r2)}
+
+
+def reject_rate_iid(n, gen):
+    t_iid, _, _ = ols(gen.normal(size=(R_SPUR, n)), gen.normal(size=(R_SPUR, n)))
+    return np.mean(np.abs(t_iid) > 1.96)
+
+
+# n = 500 from the main stream (as in earlier drafts, so later draws do not shift); other sizes from their own stream
+rng_iid = np.random.default_rng(SEED + 1)
+reject_iid = {500: reject_rate_iid(500, rng)}
+reject_iid.update({n: reject_rate_iid(n, rng_iid) for n in N_SPUR if n != 500})
+
+# 4. Power of the DF test at 5% (phi chosen for half-lives from about 4 to 140 days)
+R_POW = 5_000
+N_POW = [YEAR, 2 * YEAR, 4 * YEAR]
+PHI_POW = [0.995, 0.99, 0.98, 0.97, 0.95, 0.93, 0.90, 0.85]
+power = pd.DataFrame(
+    {n: [np.mean(df_stat(ar1_paths(phi, R_POW, n)) < df_crit(n)) for phi in PHI_POW] for n in N_POW},
+    index=PHI_POW,
+)
+size = {n: np.mean(df_stat(ar1_paths(1, R_POW, n)) < df_crit(n)) for n in N_POW}
+
+# 5. Correlation vs cointegration (log prices, daily steps, 4 years)
+N_PAIR = 4 * YEAR
+w = 0.010 * rng.normal(size=N_PAIR).cumsum()
+noise = lfilter([1.0], [1.0, -0.95], 0.015 * rng.normal(size=(2, N_PAIR)), axis=1)
+coint_pair = np.log(30) + w + noise                                   # common trend + own noise
+shocks_c = rng.multivariate_normal([0, 0], 0.015**2 * np.array([[1, 0.8], [0.8, 1]]), N_PAIR)
+corr_pair = np.log(30) + (shocks_c + [0.0006, -0.0006]).cumsum(axis=0).T  # correlated, opposite drifts
+
+
+def describe_pair(p):
+    returns = np.diff(p, axis=1)
+    return {"corr": np.corrcoef(returns)[0, 1], "p": coint(p[0], p[1], trend="c")[1]}
+
+
+pair_a, pair_b = describe_pair(coint_pair), describe_pair(corr_pair)
+
+# 6. A cointegrated pair from a common stochastic trend (Stock & Watson; Alexander, eq. II.5.44)
+N_CT, PHI_CT, LOADING = 3 * YEAR, 0.95, 0.8
+w_ct = 0.015 * rng.normal(size=N_CT).cumsum()
+u = lfilter([1.0], [1.0, -PHI_CT], 0.004 * rng.normal(size=(2, N_CT)), axis=1)
+x_ct = np.log(20) + w_ct + u[0]                     # X loads 1.0 on the trend
+y_ct = np.log(25) + LOADING * w_ct + u[1]           # Y loads 0.8: the true beta of X on Y is 1.25
+eg_stat, eg_p, _ = coint(x_ct, y_ct, trend="c")
+b2, b1 = np.polyfit(y_ct, x_ct, 1)
+z_hat = x_ct - b1 - b2 * y_ct
+dz_beta = np.polyfit(z_hat[:-1], np.diff(z_hat), 1)[0]          # DF regression on the spread
+hl_true, hl_hat = half_life(PHI_CT), half_life(1 + dz_beta)
+returns_corr_ct = np.corrcoef(np.diff(x_ct), np.diff(y_ct))[0, 1]
+
+# 7. The critical-value trap: DF on Engle-Granger residuals vs DF on one series
+R_EG, N_EG = 20_000, YEAR
+_, _, resid_eg = ols(ar1_paths(1, R_EG, N_EG), ar1_paths(1, R_EG, N_EG))
+stat_eg = df_stat(resid_eg, constant=False)          # residuals already have mean zero
+stat_df = df_stat(ar1_paths(1, R_EG, N_EG))
+DF_5, DF_1 = df_crit(N_EG, 1, 0.05), df_crit(N_EG, 1, 0.01)   # DF values, wrongly used on residuals
+false_pos_5, false_pos_1 = np.mean(stat_eg < DF_5), np.mean(stat_eg < DF_1)
+eg_sim = np.quantile(stat_eg, [0.01, 0.05, 0.10])
+eg_mk = [df_crit(N_EG, 2, lv) for lv in (0.01, 0.05, 0.10)]
+```
+
+## TL;DR
+
+- A stock price behaves like a **random walk**: there is no level it goes back to, so its past does not tell you where it will be. A *combination* of two prices, however, can still be stationary. That is **cointegration**, and it is what a pairs trader is really betting on.
+- **Correlation is not cointegration.** Correlation measures how *returns* move together; cointegration measures whether *prices* stay tied in the long run. One does not imply the other.
+- Regressing one random walk on another, independent one gives a "significant" slope in **`{python} f"{spurious[500]['reject']:.0%}"` of cases** with 500 observations, and more data makes it worse. This is why ordinary regression cannot tell you whether a pair is real.
+- The Engle-Granger test fixes this, but it has its **own critical values**. Testing the residuals of the pair regression against the usual Dickey-Fuller table "finds" cointegration in **`{python} f"{false_pos_5:.1%}"`** of pairs of independent random walks at a nominal 5% — a false positive (type I error) almost three times as often as promised.
+- The regression that tests the spread for stationarity also measures how fast it comes back to its mean — its **half-life**. That is what turns a statistical property into a trading rule.
+
+```{python}
+#| label: fig-common-trend
+#| fig-cap: "Two simulated prices that share one stochastic trend. Each one wanders like a random walk (top), but the spread between them keeps coming back to its mean (bottom): the drunk and her dog. Bands at ±2σ of the spread, estimated over the whole sample — an in-sample illustration only."
+#| fig-height: 5
+fig, (ax_top, ax_bottom) = plt.subplots(2, 1, figsize=(9, 5), sharex=True,
+                                        gridspec_kw={"height_ratios": [3, 2]})
+ax_top.plot(np.exp(x_ct), color=CATEGORICAL[0], ls=LINE_STYLES[0], label="X")
+ax_top.plot(np.exp(y_ct), color=CATEGORICAL[1], ls=LINE_STYLES[1], label="Y")
+ax_top.set_ylabel("Price")
+ax_top.legend(loc="upper left")
+ax_top.set_title(f"Return correlation {returns_corr_ct:.2f}  ·  Engle-Granger p-value {fmt_p(eg_p)}")
+
+mu, sd = z_hat.mean(), z_hat.std()
+ax_bottom.plot(z_hat, color=CATEGORICAL[2], lw=1.2)
+ax_bottom.axhline(mu, color=REFERENCE_LINE, lw=0.8)
+for k in (-2, 2):
+    ax_bottom.axhline(mu + k * sd, color=REFERENCE_LINE, lw=0.8, ls="--")
+ax_bottom.set_ylabel("Spread  $\\hat Z_t$")
+ax_bottom.set_xlabel("Trading day")
+ax_bottom.set_title(f"Spread with $\\hat\\beta_2$ = {b2:.2f} (true: 1.25)  ·  half-life {hl_hat:.0f} days "
+                    f"(true: {hl_true:.1f})")
+plt.tight_layout()
+plt.show()
+```
+
+## Question
+
+The idea behind pairs trading is simple: find two assets that "move together". When one runs ahead, sell it and buy the one that lagged, and wait for them to meet again. The whole trade hangs on that last step. **Why should they meet again?** And, more important, how do we tell a real relationship from two series that just happened to drift the same way for a while?
+
+Correlation does not answer this question, and ordinary regression gives misleading answers. This post builds the answer from the ground up — stationarity, random walks, unit-root tests, cointegration and the Engle-Granger method — with one simulation per idea, so that each claim comes with a number. It is the theory behind the backtests I plan to run in future posts.
+
+The path follows Dr. Nickel's excellent series *Long-Short através de Cointegração* ([part 1](https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-1/), [part 2](https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-2/)), where I first met the topic and to which I am very grateful. What I do here is revisit it, testing each idea with simulations. If the fundamentals feel shaky, read his posts first.
+
+The notation and the formal results follow Carol Alexander, *Market Risk Analysis*, Vol. II, ch. 5, "Time Series Models and Cointegration". Section numbers such as §II.5.4 refer to that chapter.
+
+## Hypothesis / Theory
+
+**Hypothesis.** Prices are close to random walks. If so, the standard regression toolkit will find relationships that are not there — and a cointegration test will protect us only if it uses critical values built for *estimated* residuals. The simulations in [Results](#results) measure how often these traps lead to wrong conclusions.
+
+::: {.callout-note collapse="true" title="Notation"}
+| Symbol | Meaning |
+|---|---|
+| $\varepsilon_t \sim \text{i.i.d.}(0, \sigma^2)$ | a shock: independent over time, mean zero, constant variance |
+| $X_t \sim I(0)$ | $X$ is stationary |
+| $X_t \sim I(1)$ | $X$ is integrated of order one: not stationary, but its first difference $\Delta X_t = X_t - X_{t-1}$ is |
+| $\phi$ | coefficient of an AR(1) |
+| $\beta$ | slope of the Dickey-Fuller regression, $\beta = \phi - 1$ |
+| $\beta_1, \beta_2$ | constant and slope of the cointegrating regression; $\beta_2$ is the hedge ratio |
+| $Z_t$ | disequilibrium term — in a pair, the spread |
+| $\kappa$ | speed of mean reversion in continuous time |
+
+A few letters differ from the book. Alexander writes $\varrho$ for the AR(1) coefficient (here $\phi$) and $\varphi$ for the speed of mean reversion (here $\kappa$, to keep $\phi$ for the AR(1)). She also uses $\beta$ for both the Dickey-Fuller slope and the cointegrating coefficient; here the second one is always $\beta_2$.
+:::
+
+### Stationarity and the first-order autoregressive model, AR(1)
+
+A stationary series has a level it keeps coming back to: its unconditional mean. Hit the series with a shock, an unusually large move, and the shock fades with time. This is the property a pairs trader bets on — not for the prices themselves, but for the spread between them.
+
+Formally, $X_t$ is (weakly) stationary when its mean and variance are finite and constant (asset prices fail this), and the covariance between $X_t$ and $X_{t-s}$ depends only on the distance $s$ (Alexander, §II.5.2.1). The simplest stationary model is the first-order autoregression, AR(1):
+
+$$
+X_t = \alpha + \phi X_{t-1} + \varepsilon_t, \qquad \varepsilon_t \sim \text{i.i.d.}(0, \sigma^2).
+$$ {#eq-ar1}
+
+It is stationary if and only if $|\phi| < 1$ — the absolute value matters: with $\phi = -1.5$ the series explodes, oscillating. When it is stationary, its mean, variance and autocorrelation are
+
+$$
+E[X_t] = \frac{\alpha}{1-\phi}, \qquad V[X_t] = \frac{\sigma^2}{1-\phi^2}, \qquad \text{corr}(X_t, X_{t-s}) = \phi^{s}.
+$$ {#eq-ar1-moments}
+
+The derivation is in [Appendix A](#app-ar1), and Dr. Nickel's part 2 gives an intuitive introduction to the AR(1).
+
+The last expression says that a shock is still worth $\phi^s$ of its size $s$ periods later. The time it takes to lose half of it is the **half-life**, $h = -\ln 2 / \ln \phi$: about `{python} f"{half_life(0.9):.1f}"` periods for $\phi = 0.9$, and `{python} f"{half_life(0.99):.0f}"` for $\phi = 0.99$ (@fig-ar1).
+
+### Random walks and stochastic trends
+
+Set $\phi = 1$ and the memory of the series never fades: the current value is the starting point plus the sum of every shock received so far. If markets are efficient, new information arrives as a shock that does not depend on the current price, and prices behave the same way:
+
+$$
+X_t = \alpha + X_{t-1} + \varepsilon_t \quad\Longrightarrow\quad X_t = X_0 + \alpha t + \sum_{s=1}^{t} \varepsilon_s .
+$$ {#eq-rw}
+
+The sum of all past shocks is a **stochastic trend**. Its variance, $t\sigma^2$, grows without bound, so $X_t$ is not stationary — but its first difference, $\Delta X_t = \alpha + \varepsilon_t$, is. A series that becomes stationary after one difference is **integrated of order one**, $X_t \sim I(1)$. Dr. Nickel defines $I(0)$ and $I(1)$ in part 1, and part 2 shows the same idea through the AR(1) with a unit root.
+
+On a chart, a random walk with drift looks a lot like a series that fluctuates around a straight line, $X_t = \alpha + \beta t + \varepsilon_t$ (a *deterministic* trend). They are not the same thing. Removing a fitted line turns the deterministic trend into a stationary series, while the random walk with drift is still a random walk (@fig-trend). This is why a trend line drawn on a price chart does not make the deviations from it mean-revert.
+
+Throughout this post we work with **log prices**. A log price that follows a random walk is the discrete-time counterpart of geometric Brownian motion, the standard continuous-time model for stock prices, and Alexander notes that running cointegration on log prices is the standard choice (§II.5.4). So, for two assets with prices $P^X_t$ and $P^Y_t$, we write $X_t = \ln P^X_t$ and $Y_t = \ln P^Y_t$, and the relationship a pair trader cares about is the linear one
+
+$$
+X_t = \beta_1 + \beta_2 Y_t + Z_t ,
+$$ {#eq-pair}
+
+where $\beta_2$ is the **hedge ratio** and $Z_t$ the **spread**: the part of $X_t$ that the regression line $\beta_1 + \beta_2 Y_t$ does not explain. Taking the change from one day to the next, the constant drops out:
+
+$$
+\Delta Z_t = \Delta X_t - \beta_2 \, \Delta Y_t = r^X_t - \beta_2 \, r^Y_t ,
+$$ {#eq-spread-return}
+
+where $r_t$ are log returns. Logs therefore change how we read the hedge ratio: $\beta_2$ becomes a long-run elasticity — the percentage move in $X$ for a 1% move in $Y$. In money terms, @eq-spread-return says that the spread is traded as \$1 of $X$ against $\beta_2$ dollars of $Y$, not as a ratio of shares.
+
+### Spurious regression
+
+Two independent random walks will often, just by chance, drift in the same direction for a long stretch. Regress one on the other and ordinary least squares (OLS) will confirm a relationship, even though it was produced by chance alone.
+
+This is the **spurious regression** problem (Granger & Newbold, 1974). When both variables are $I(1)$, the t-ratio and the $R^2$ no longer follow their usual distributions, and the t-ratio grows with the sample size (Phillips, 1986; Alexander, §II.5.3.4). In our simulation, regressing one random walk on another, independent one gives a "significant" slope at 5% in `{python} f"{spurious[500]['reject']:.0%}"` of cases with 500 observations. The same regression on two series of pure noise — independent draws with no trend — gives `{python} f"{reject_iid[500]:.1%}"`, as the test promises (@fig-spurious).
+
+Does this mean that regressing one price on another is useless? No. There is one exception, and it is the basis of the cointegration approach to pairs trading: the case in which the two series *are* cointegrated, that is, when some $\beta_2$ in @eq-pair leaves a stationary spread $Z_t$.
+
+In that case, estimating @eq-pair by OLS on the log prices themselves (not on their returns) works, and works well. With the true $\beta_2$, the residual stays in a band around its mean. With any other value, part of the random walk is left in the residual, and its variance keeps growing as the sample gets longer. OLS picks the $\beta_2$ with the smallest residual variance, so it is pulled toward the true value — and the longer the sample, the stronger the pull. In technical terms, the estimate is *consistent*, and its error shrinks even faster than in an ordinary regression (§II.5.4.5).
+
+The catch is that the regression output looks the same in both cases: a "significant" slope and a reasonable $R^2$. Nothing in it tells us whether the pair is cointegrated or the relationship is spurious. To tell them apart, we have to test whether the residual $Z_t$ still contains a random walk — a **unit root**. That is the subject of the next section.
+
+### Testing for a unit root
+
+Cointegration, defined formally in the [next section](#cointegration), is a property of two **non-stationary** series, each one $I(1)$, whose spread is stationary. The unit-root test is used twice: first on each series alone, to confirm that it is $I(1)$; then on the spread, to check whether the combination is stationary. To tell an $I(1)$ series from a stationary one, subtract $X_{t-1}$ from both sides of the AR(1) in @eq-ar1:
+
+$$
+\Delta X_t = \alpha + \beta X_{t-1} + \varepsilon_t, \qquad \beta = \phi - 1,
+$$ {#eq-df}
+
+$$
+H_0: \beta = 0 \;\; (\phi = 1,\ X_t \sim I(1)) \qquad \text{vs.} \qquad H_1: \beta < 0 \;\; (\phi < 1,\ X_t \sim I(0)).
+$$
+
+This is the **Dickey-Fuller (DF) test** ([Appendix B](#app-df)). The statistic is the usual t-ratio of $\hat\beta$, but under $H_0$ the regressor $X_{t-1}$ is itself a random walk, so the t-ratio does not follow a Student t distribution. It follows the Dickey-Fuller distribution, which is shifted to the left: with 250 observations the 5% critical value is `{python} num(df_crit(YEAR))`, against −1.65 for a one-sided t-test. We reject a unit root only if the statistic is *more negative* than that value.
+
+Three practical points:
+
+- **Augmented Dickey-Fuller (ADF).** If the residuals are autocorrelated, add lagged differences, $\gamma_1 \Delta X_{t-1} + \dots + \gamma_q \Delta X_{t-q}$. The statistic is still the t-ratio of $\hat\beta$. The number of lags $q$ matters; `statsmodels` chooses it by an information criterion (AIC) by default.
+- **Not rejecting is not proving.** Failing to reject $H_0$ says only that there is no evidence against a unit root. To conclude that $X_t \sim I(1)$ — and not $I(2)$ — also test $\Delta X_t$ and reject a unit root there.
+- **Low power.** When $\phi$ is close to 1 (so $\beta$ is close to 0), the test struggles to tell a slow stationary series from a random walk, and often fails to reject $H_0$ even when the series is stationary. With one year of daily data, a series with a half-life of 34 days is recognized as stationary in only `{python} f"{power.loc[0.98, YEAR]:.0%}"` of samples (@fig-df-power). Alexander notes that this is why interest rates, credit spreads and implied volatilities often look $I(1)$ in the data (§II.5.3.7).
+
+### Cointegration
+
+::: {.callout-tip title="Intuition: the drunk and her dog"}
+A drunk leaves the bar with her dog. Each of them wanders at random — the dog sniffs here and there, she staggers along. Watch either one alone and you see a random walk. But every time the dog strays too far, she calls it, and it comes back; every time she loses sight of it, she walks toward it. Neither position can be predicted, yet **the distance between them** stays bounded. That distance is stationary. (The metaphor is Murray's, 1994; Dr. Nickel uses it in part 1.)
+:::
+
+Formally, two series $X_t, Y_t \sim I(1)$ are **cointegrated** if there is a coefficient $\beta_2$ such that
+
+$$
+Z_t = X_t - \beta_2 Y_t \sim I(0).
+$$ {#eq-coint}
+
+This is the spread of @eq-pair, up to the constant $\beta_1$, which only sets its mean.
+
+$Z_t$ is the **disequilibrium term** — in a pair, the spread. The mean of the spread defines the long-run equilibrium between the two prices, and $(1, -\beta_2)$ is the **cointegrating vector**.
+
+Both series must be $I(1)$: cointegration means *sharing a stochastic trend*, and a stationary series has no trend to share. (And if you found a stationary price, you could trade it directly, with no pair needed.) That is why we first confirm that both series are $I(1)$ with the Dickey-Fuller test.
+
+To see this clearly — and to simulate cointegrated pairs — we can use the common-trend model of Stock & Watson (1988) (§II.5.4.2):
+
+$$
+X_t = W_t + \varepsilon^X_t, \qquad Y_t = W_t + \varepsilon^Y_t, \qquad W_t = W_{t-1} + \varepsilon^W_t .
+$$ {#eq-common-trend}
+
+Both prices carry the same random walk $W_t$, plus noise of their own. The difference $X_t - Y_t = \varepsilon^X_t - \varepsilon^Y_t$ has no random walk left in it, so it is stationary. The noise may still have some short memory: in our simulation it is an AR(1). The pair in @fig-common-trend is built this way, with $Y$ loading 0.8 on the trend — so the true $\beta_2$ is 1.25, not 1 — and with autocorrelated noise, so the spread takes time to come back.
+
+### Correlation is not cointegration
+
+The two concepts are related, but they are not the same. **Correlation** is about *returns*: how two prices move together from one close to the next. **Cointegration** is about *prices*: whether they stay tied over months and years (§II.5.4.1).
+
+They can disagree completely (@fig-coint-vs-corr). Two prices can be strongly cointegrated with a low return correlation, and two prices can have highly correlated returns and still not be cointegrated. In the first case, the daily noise dominates the returns, but in the long run the prices stay tied. In the second, the returns move together day to day, but the prices drift apart for good.
+
+A pair chosen only for its correlation has nothing that forces the spread back. As Alexander points out, return correlations shift a lot over time, and since returns forget any trend, correlation only speaks to the short run.
+
+Cointegration does not replace correlation, though: it adds a step. The long-run equilibrium comes first; the short-run dynamics of returns are then modelled around it, with an error correction model.
+
+### Engle-Granger, and the critical-value trap
+
+The **Engle-Granger method** (Engle & Granger, 1987; §II.5.4.5) tests cointegration in three steps:
+
+1. Test both series for a unit root: they must be $I(1)$ — a unit root in the (log) prices and none in the first differences, the returns.
+2. Run the **cointegrating regression** by OLS, with a constant, and keep the residuals:
+   $$X_t = \beta_1 + \beta_2 Y_t + \varepsilon_t, \qquad \hat Z_t = X_t - \hat\beta_1 - \hat\beta_2 Y_t .$$ {#eq-eg}
+
+   This is @eq-pair estimated by OLS; the residuals $\hat Z_t$ are the estimated spread.
+3. Test $\hat Z_t$ for a unit root. If the unit root is rejected, the series are cointegrated.
+
+**The trap is in step 3.** OLS chooses $\hat\beta_2$ to make the variance of the residuals as small as possible, so it picks the *most stationary-looking* combination of the two series, even when no stationary combination exists. The residuals therefore look more stationary than an observed series would, and the test needs **its own critical values**, even more negative than the Dickey-Fuller ones (MacKinnon, 2010). With two series and 250 observations, the 5% value is `{python} num(eg_mk[1])`, not `{python} num(df_crit(YEAR))`. Using the DF table instead makes `{python} f"{false_pos_5:.1%}"` of pairs of *independent* random walks look cointegrated (@fig-eg-critical). In Python, `statsmodels.tsa.stattools.coint` uses the right values; applying `adfuller` to the residuals does not.
+
+**The order matters, too.** Regressing $X$ on $Y$ and regressing $Y$ on $X$ are different things. The first minimizes vertical distances; the second, horizontal ones. Each one pretends that one of the two prices has no noise of its own, so they give different $\hat\beta_2$ and different residuals, and can disagree on whether the pair is cointegrated (§II.5.4.5). The practical answer is to test both directions, or to use the Johansen test, which treats both series symmetrically.
+
+### From spread to trade
+
+Once the spread is stationary, two numbers run the trade. The **z-score**, $z_t = (\hat Z_t - \mu)/\sigma$, measures how many standard deviations the spread is from its mean — how far it is from equilibrium. A classic rule enters at $|z_t| > 2$ and exits when $z_t$ crosses zero, that is, when the spread returns to its mean. The **half-life** says how long to expect to wait.
+
+In continuous time, a mean-reverting spread is an **Ornstein-Uhlenbeck** process (Alexander, eq. II.5.40, with $\alpha = 0$):
+
+$$
+dZ_t = \kappa(\theta - Z_t)\,dt + \sigma\, dB_t ,
+$$ {#eq-ou}
+
+where $\theta$ is the long-run level and $\kappa$ the speed of mean reversion. Sampled at a step $\Delta t$, it is exactly an AR(1) with $\phi = e^{-\kappa \Delta t}$ ([Appendix D](#app-ou)), so
+
+$$
+h = \frac{\ln 2}{\kappa} = -\frac{\ln 2}{\ln \phi}\,\Delta t = -\frac{\ln 2}{\ln(1 + \beta)}\,\Delta t \;\approx\; -\frac{\ln 2}{\beta}\,\Delta t .
+$$ {#eq-half-life}
+
+Here $\beta$ is the slope of the Dickey-Fuller regression (@eq-df) run on the spread. The beauty is that **the same regression that tests whether the spread is stationary also measures how fast it reverts.** The two are tied together: a slow spread has a $\beta$ close to zero, which means a long half-life *and* a test with little power. That is why series such as volatility indices, which practitioners usually model as mean-reverting, so often fail stationarity tests (@fig-df-power). For the pair in @fig-common-trend, the estimated half-life is `{python} f"{hl_hat:.0f}"` days, against a true value of `{python} f"{hl_true:.1f}"`.
+
+Keep in mind that the half-life describes the *expected* deviation. A real spread is noisy: entering at $|z_t| = 2$, a trade usually takes longer than one half-life to reach the mean, and some trades take much longer.
+
+In this post, $\mu$, $\sigma$ and $\beta_2$ come from the whole sample. In a backtest they must come only from the past — a question for a future post.
+
+## Data & Method
+
+All data in this post are **simulated**: Gaussian shocks, seed `{python} SEED`, daily steps (250 observations ≈ one trading year). Each figure answers one question:
+
+| Figure | Process | Observations | Replications | Measured |
+|---|---|---|---|---|
+| @fig-common-trend | common trend; AR(1) noise with $\phi = 0.95$ | 750 | 1 | $\hat\beta_2$, p-value, half-life |
+| @fig-ar1 | stationary AR(1), $I(0)$: $\phi \in \{0, 0.5, 0.9, 0.99\}$ ($\phi = 0$ is i.i.d. noise), same shocks, +6σ shock on day 20 | 250 | 1 | how fast a shock fades |
+| @fig-trend | random walk with drift vs. line + i.i.d. noise, same shocks | 250 | 1 | residual after removing a fitted line |
+| @fig-spurious | pairs of independent random walks, and pairs of independent i.i.d. series; OLS with a constant | 100 to 2,000 | `{python} f"{R_SPUR:,}"` | share of $\lvert t \rvert > 1.96$ |
+| @fig-df-power | stationary AR(1), $I(0)$: $\phi \in \{0.85, 0.90, 0.93, 0.95, 0.97, 0.98, 0.99, 0.995\}$ (half-lives of about 4 to 140 days); plus a random walk ($\phi = 1$) to check that the test rejects only 5% of the time under $H_0$ (dashed line) | 250, 500, 1,000 | `{python} f"{R_POW:,}"` | rejection rate of the DF test at 5% |
+| @fig-coint-vs-corr | common-trend pair; correlated random walks with opposite drifts | 1,000 | 1 | return correlation, Engle-Granger p-value |
+| @fig-eg-critical | DF on Engle-Granger residuals of independent random walks vs. DF on one random walk | 250 | `{python} f"{R_EG:,}"` | distribution of the statistic |
+
+- **Tests.** Dickey-Fuller without lags, since the simulated shocks are i.i.d. The single examples use `statsmodels` (`coint`, with a constant). The Monte Carlo experiments compute the same t-ratios with vectorized NumPy, for speed.
+- **Critical values.** MacKinnon (2010), through `statsmodels`, at the sample size of each experiment. The values simulated here match them (@tbl-critical).
+- **What is *not* here.** No market data, no costs, no trading. Those are for future posts.
+
+## Results
+
+**A shock fades at a speed set by φ.** With $\phi = 0.9$ the large shock on day 20 is gone in a couple of weeks; with $\phi = 0.99$ it persists for months, and the series wanders far from zero even though it is stationary (@fig-ar1). This is why series that are modelled as stationary sometimes fail stationarity tests.
+
+```{python}
+#| label: fig-ar1
+#| fig-cap: "Four AR(1) series built from the same shocks, with a +6σ shock on day 20 (dotted line). The closer φ is to 1, the slower the shock fades and the more a stationary series looks like a random walk."
+#| fig-height: 4.5
+fig, axes = plt.subplots(2, 2, figsize=(9, 4.5), sharex=True)
+for ax, phi, color in zip(axes.flat, PHIS_DEMO, CATEGORICAL):
+    ax.plot(ar_demo[phi], color=color, lw=1.1)
+    ax.axhline(0, color=REFERENCE_LINE, lw=0.8)
+    ax.axvline(SHOCK_T, color=REFERENCE_LINE, lw=0.8, ls=":")
+    hl = "no memory" if phi == 0 else f"half-life {half_life(phi):.1f} days"
+    ax.set_title(f"φ = {phi}  ·  {hl}")
+for ax in axes[1]:
+    ax.set_xlabel("Day")
+plt.tight_layout()
+plt.show()
+```
+
+**A fitted line removes the drift, not the random walk.** Built from the same shocks and the same drift, the two series in @fig-trend look alike, but they are not. After subtracting a fitted line, the deterministic-trend residual is noise around zero; the random-walk residual still wanders, with no level to return to.
+
+```{python}
+#| label: fig-trend
+#| fig-cap: "A stochastic trend (left) and a deterministic trend (right), same shocks and same drift. Top: the series and a fitted line. Bottom: what is left after removing the line — only the deterministic trend becomes stationary."
+#| fig-height: 4.5
+fig, axes = plt.subplots(2, 2, figsize=(9, 4.5), sharex=True)
+series = {"stochastic": stochastic, "deterministic": deterministic}
+titles = {"stochastic": "Random walk with drift", "deterministic": "Line + i.i.d. noise"}
+for col, (name, s) in enumerate(series.items()):
+    axes[0, col].plot(s, color=CATEGORICAL[col], lw=1.1)
+    axes[0, col].plot(t, s - detrended[name], color=REFERENCE_LINE, lw=1.0, ls="--")
+    axes[0, col].set_title(titles[name])
+    axes[1, col].plot(detrended[name], color=CATEGORICAL[col], lw=1.1)
+    axes[1, col].axhline(0, color=REFERENCE_LINE, lw=0.8)
+    axes[1, col].set_xlabel("Day")
+axes[0, 0].set_ylabel("Series")
+axes[1, 0].set_ylabel("Minus fitted line")
+plt.tight_layout()
+plt.show()
+```
+
+**Ordinary regression "finds" relationships between independent random walks, and more data makes it worse.** At 500 observations, `{python} f"{spurious[500]['reject']:.0%}"` of the regressions reject a zero slope at 5%; at 2,000, `{python} f"{spurious[2000]['reject']:.0%}"`. The t-ratios land far beyond ±1.96 — the median $|t|$ is about `{python} f"{np.median(np.abs(spurious[500]['t'])):.0f}"`, where a valid test would rarely leave ±2 (@fig-spurious). The reason is that the slope does not settle at zero as the sample grows, while its standard error shrinks as if every observation were new information; in a random walk, today's value is almost yesterday's. The median $R^2$ is only `{python} f"{spurious[500]['r2']:.2f}"`: the fit looks ordinary, while the t-ratio says the relationship is overwhelming. A modest but "highly significant" link is exactly the kind of result an analyst would accept — and here it is pure chance.
+
+```{python}
+#| label: fig-spurious
+#| fig-cap: "Spurious regression. Left: t-ratios of the slope in 5,000 regressions of one random walk on another, independent one (500 observations); the dashed lines are ±1.96. Right: the share of 'significant' slopes grows with the sample size for random walks, while independent i.i.d. series stay at the nominal 5%."
+fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(9, 3.6), gridspec_kw={"width_ratios": [3, 2]})
+t500 = spurious[500]["t"]
+ax1.hist(np.clip(t500, -60, 60), bins=80, color=CATEGORICAL[0], alpha=0.85)
+for v in (-1.96, 1.96):
+    ax1.axvline(v, color=CATEGORICAL[1], lw=1.2, ls="--")
+ax1.set_xlabel("t-ratio of the slope (clipped at ±60)")
+ax1.set_ylabel("Regressions")
+ax1.set_title(f"{spurious[500]['reject']:.0%} outside ±1.96")
+
+ax2.plot(N_SPUR, [spurious[n]["reject"] * 100 for n in N_SPUR], color=CATEGORICAL[0],
+         marker=MARKERS[0], label="independent random walks")
+ax2.plot(N_SPUR, [reject_iid[n] * 100 for n in N_SPUR], color=CATEGORICAL[1], ls=LINE_STYLES[1],
+         marker=MARKERS[1], label="independent i.i.d. series")
+ax2.set_xscale("log")
+ax2.set_xticks(N_SPUR, [f"{n:,}" for n in N_SPUR])
+ax2.set_ylim(0, 100)
+ax2.set_xlabel("Observations")
+ax2.set_ylabel("% rejecting a zero slope at 5%")
+ax2.legend(loc="center right")
+plt.tight_layout()
+plt.show()
+```
+
+**The Dickey-Fuller test needs time to see mean reversion.** With one year of data, a series with a half-life of 34 days ($\phi = 0.98$) is recognized as stationary in only `{python} f"{power.loc[0.98, YEAR]:.0%}"` of samples; with four years, in `{python} f"{power.loc[0.98, 4 * YEAR]:.0%}"` (@fig-df-power). The rest are type II errors: failing to reject the null hypothesis (a unit root) when the series is in fact stationary. Under the null ($\phi = 1$), the test rejects at its nominal size, `{python} f"{size[YEAR]:.1%}"`, so the type I error is under control. Two lessons for pairs trading. First, a slow spread can be real and still fail the test. Second, the horizon of the sample matters more than the number of observations (§II.5.4.5): the test has to *see* the spread come back many times, so what gives it power is the number of half-lives the sample covers, not the number of data points.
+
+```{python}
+#| label: fig-df-power
+#| fig-cap: "Power of the Dickey-Fuller test at 5%: the share of samples in which a stationary AR(1) is recognized as stationary, by half-life and sample size. The dashed line is the 5% the test should reject when the series is a random walk (φ = 1); the simulated rates are noted next to it. Slow mean reversion is hard to detect with one year of daily data."
+fig, ax = plt.subplots(figsize=(9, 3.6))
+hl_axis = half_life(np.array(PHI_POW))
+for k, n in enumerate(N_POW):
+    ax.plot(hl_axis, power[n] * 100, color=CATEGORICAL[k], ls=LINE_STYLES[k], marker=MARKERS[k], ms=4,
+            label=f"{n:,} days (≈{n // YEAR} year{'s' if n > YEAR else ''})")
+ax.axhline(5, color=REFERENCE_LINE, lw=0.8, ls="--")
+size_range = f"{min(size.values()):.1%}–{max(size.values()):.1%}"
+ax.annotate(f"5% nominal size · measured on a random walk (φ = 1): {size_range}", (hl_axis.min(), 5),
+            xytext=(0, 4), textcoords="offset points", ha="left", fontsize=8, color=theme().text_muted)
+ax.set_xscale("log")
+ax.set_xticks([5, 10, 20, 50, 100], ["5", "10", "20", "50", "100"])
+ax.set_xlabel("Half-life (days)")
+ax.set_ylabel("% of samples rejecting a unit root")
+ax.set_ylim(0, 102)
+ax.legend(loc="upper right")
+plt.show()
+```
+
+**Low correlation, strong cointegration — and the reverse.** The common-trend pair has a return correlation of `{python} f"{pair_a['corr']:.2f}"` and an Engle-Granger p-value `{python} fmt_p(pair_a['p'])`. The pair of correlated random walks has a return correlation of `{python} f"{pair_b['corr']:.2f}"` and a p-value of `{python} f"{pair_b['p']:.2f}"`: highly correlated, and drifting apart for good (@fig-coint-vs-corr). These are the two cases of Alexander's Figures II.5.13 and II.5.14, and of Dr. Nickel's part 1. Correlation and cointegration are related, but neither implies the other.
+
+```{python}
+#| label: fig-coint-vs-corr
+#| fig-cap: "Correlation measures returns, cointegration measures prices. Left: a cointegrated pair with low return correlation. Right: a pair with highly correlated returns that is not cointegrated."
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.4))
+for ax, pair, info, title in [
+    (axes[0], coint_pair, pair_a, "Cointegrated, low correlation"),
+    (axes[1], corr_pair, pair_b, "Correlated, not cointegrated"),
+]:
+    ax.plot(np.exp(pair[0]), color=CATEGORICAL[0], ls=LINE_STYLES[0], lw=1.1)
+    ax.plot(np.exp(pair[1]), color=CATEGORICAL[1], ls=LINE_STYLES[1], lw=1.1)
+    ax.set_title(f"{title}\nreturn corr. {info['corr']:.2f}  ·  EG p-value {fmt_p(info['p'])}")
+    ax.set_xlabel("Trading day")
+axes[0].set_ylabel("Price")
+plt.tight_layout()
+plt.show()
+```
+
+**On the common-trend pair, Engle-Granger gets close to the truth.** The estimated hedge ratio is $\hat\beta_2 =$ `{python} f"{b2:.2f}"`, against a true 1.25. OLS on the levels of cointegrated series is consistent, but biased downward in small samples — $Y$'s own noise flattens the slope — and this particular sample lands on the low side; the gap closes quickly as the sample grows. The test rejects "no cointegration" with a p-value `{python} fmt_p(eg_p)`, and the half-life estimated from the DF regression on the spread is `{python} f"{hl_hat:.0f}"` days, against a true `{python} f"{hl_true:.1f}"` (@fig-common-trend, in the TL;DR). Estimated half-lives tend to come out short: within a sample, any series looks a bit more mean-reverting than it really is. In this simulation the return correlation is also high (`{python} f"{returns_corr_ct:.2f}"`), though the left panel of @fig-coint-vs-corr shows that it does not have to be.
+
+**Testing residuals against the DF table finds cointegration where there is none.** The statistic computed on Engle-Granger residuals sits well to the left of the one computed on a single random walk, because OLS has already chosen the most stationary-looking combination (@fig-eg-critical). Against the DF values of `{python} num(DF_5)` and `{python} num(DF_1)`, `{python} f"{false_pos_5:.1%}"` and `{python} f"{false_pos_1:.1%}"` of pairs of independent random walks "pass" at a nominal 5% and 1% — about three and four times the nominal rates. The critical values simulated here match MacKinnon's (@tbl-critical).
+
+```{python}
+#| label: fig-eg-critical
+#| fig-cap: "The critical-value trap. Distribution of the DF statistic on one random walk and on the Engle-Granger residuals of two independent random walks (250 observations, 20,000 samples). The shaded area is the share of independent pairs that look cointegrated at the DF 5% value."
+fig, ax = plt.subplots(figsize=(9, 3.6))
+bins = np.linspace(-6, 1.5, 121)
+ax.hist(stat_df, bins=bins, density=True, histtype="step", lw=1.4, color=CATEGORICAL[1],
+        ls=LINE_STYLES[1], label="DF on one random walk")
+ax.hist(stat_eg, bins=bins, density=True, histtype="step", lw=1.4, color=CATEGORICAL[0],
+        label="DF on Engle-Granger residuals")
+dens, edges = np.histogram(stat_eg, bins=bins, density=True)
+left = edges[:-1] < DF_5
+ax.bar(edges[:-1][left], dens[left], width=np.diff(edges)[left], align="edge",
+       color=CATEGORICAL[0], alpha=0.25, lw=0)
+top = ax.get_ylim()[1]
+for value, label, dx, ha in [(DF_5, "DF 5%", 4, "left"), (eg_mk[1], "Engle-Granger 5%", -4, "right")]:
+    ax.axvline(value, color=REFERENCE_LINE, lw=0.9, ls="--")
+    ax.annotate(f"{label}\n{value:.2f}", (value, top * 0.97), xytext=(dx, 0), textcoords="offset points",
+                fontsize=8, color=theme().text_muted, va="top", ha=ha)
+ax.annotate(f"{false_pos_5:.1%} of independent pairs\n'cointegrated' at the DF 5% value",
+            (DF_5 - 0.25, 0.12), xytext=(-150, 25), textcoords="offset points", fontsize=8,
+            arrowprops={"arrowstyle": "-", "color": REFERENCE_LINE, "lw": 0.8})
+ax.set_xlabel("Dickey-Fuller t-ratio")
+ax.set_ylabel("Density")
+ax.legend(loc="upper right")
+plt.show()
+```
+
+```{python}
+#| label: tbl-critical
+#| tbl-cap: "Critical values with a constant, 250 observations. The simulated Engle-Granger values match MacKinnon's; the DF values are not appropriate for residuals."
+pd.DataFrame(
+    {
+        "DF, one series (MacKinnon)": [df_crit(N_EG, 1, lv) for lv in (0.01, 0.05, 0.10)],
+        "Engle-Granger, two series (MacKinnon)": eg_mk,
+        "Engle-Granger, simulated here": eg_sim,
+    },
+    index=["1%", "5%", "10%"],
+).round(2)
+```
+
+## Caveats
+
+- **Ideal conditions.** The shocks here are Gaussian and i.i.d., and the parameters of each model ($\phi$, $\beta_2$, the mean of the spread) are the same for every observation. Real prices have fat tails, volatility clusters and structural breaks — a merger, a large share issue or a change in dividend policy can move the equilibrium for good — and all of these distort unit-root tests.
+- **Low power with short samples.** One year of daily data is enough to detect fast spreads but not slow ones (@fig-df-power). A pair that fails the test is not necessarily unrelated.
+- **The dependent variable matters.** Engle-Granger results change with the direction of the regression: regressing $X$ on $Y$ is not the same as regressing $Y$ on $X$.
+- **In-sample illustrations.** The bands and the hedge ratio in @fig-common-trend use the whole sample. A backtest must estimate them with past data only.
+
+## Next questions
+
+- **Does a real pair stay cointegrated out of sample?** Engle-Granger with the right critical values, rolling re-estimation and trading costs.
+- **With hundreds of pairs tested at once, how many "cointegrated" pairs are just luck?** And does the profit of a pairs model come from cointegration at all?
+
+## Reproduce
+
+- **Idea card:** [issue #18](https://github.com/gustavobjorgefo/investigatingseries/issues/18)
+- **Data:** none — every series is simulated from seed `{python} SEED`
+- **Code for this page:** expand the cells above
+- **Environment:** Python 3.12, `requirements.txt`
+- **AI assistance:** text and code drafted with Claude (Anthropic); rewritten, checked and run by me.
+
+## Appendix {.appendix}
+
+### A. Moments of the AR(1) {#app-ar1}
+
+Take $X_t = \alpha + \phi X_{t-1} + \varepsilon_t$. If the series is stationary, its mean and variance are the same at $t$ and $t-1$. Since $\varepsilon_t$ is drawn after $X_{t-1}$ is formed, the two are independent, and
+
+$$
+\mu = \alpha + \phi \mu \;\Rightarrow\; \mu = \frac{\alpha}{1-\phi}, \qquad v = \phi^2 v + \sigma^2 \;\Rightarrow\; v = \frac{\sigma^2}{1-\phi^2}.
+$$
+
+For the autocorrelation, substitute backwards $s$ times:
+
+$$
+X_t - \mu = \phi^s (X_{t-s} - \mu) + \sum_{i=0}^{s-1} \phi^i \varepsilon_{t-i} .
+$$
+
+The sum contains only shocks that came after $X_{t-s}$, so it is independent of it, and
+
+$$
+\text{cov}(X_t, X_{t-s}) = \phi^s v, \qquad \text{corr}(X_t, X_{t-s}) = \phi^s .
+$$
+
+With $|\phi| \ge 1$ the variance would have to be infinite or negative, so there is no stationary solution. Conversely, with $|\phi| < 1$, letting $s \to \infty$ gives
+
+$$
+X_t = \mu + \sum_{i \ge 0} \phi^i \varepsilon_{t-i}, \qquad V[X_t] = \sigma^2 \sum_{i \ge 0} \phi^{2i} = \frac{\sigma^2}{1 - \phi^2} < \infty ,
+$$
+
+so a stationary solution exists.
+
+### B. The Dickey-Fuller regression {#app-df}
+
+Subtract $X_{t-1}$ from both sides of the AR(1):
+
+$$
+\begin{aligned}
+X_t - X_{t-1} &= \alpha + (\phi - 1) X_{t-1} + \varepsilon_t \\
+\Delta X_t &= \alpha + \beta X_{t-1} + \varepsilon_t, \qquad \beta = \phi - 1 .
+\end{aligned}
+$$
+
+This is the same model and the same OLS fit: $\hat\beta = \hat\phi - 1$, with identical residuals and standard error, so the t-ratio for $\beta = 0$ equals the t-ratio for $\phi = 1$. In terms of $\beta$:
+
+$$
+\begin{aligned}
+\text{unit root:} \quad & \phi = 1 \iff \beta = 0 \\
+\text{stationary:} \quad & |\phi| < 1 \iff -2 < \beta < 0 \quad (\text{in practice } \beta < 0)
+\end{aligned}
+$$
+
+Adding $q$ lags of $\Delta X_t$ gives the ADF($q$) regression:
+
+$$
+\Delta X_t = \alpha + \beta X_{t-1} + \gamma_1 \Delta X_{t-1} + \dots + \gamma_q \Delta X_{t-q} + \varepsilon_t .
+$$
+
+### C. Half-life
+
+Let $d_t = X_t - \mu$ be the deviation from the mean. Substituting forward,
+
+$$
+d_{t+h} = \phi^h d_t + \sum_{i=0}^{h-1} \phi^i \varepsilon_{t+h-i} ,
+$$
+
+and the future shocks have mean zero, so
+
+$$
+E[d_{t+h} \mid d_t] = \phi^h d_t .
+$$
+
+The half-life is the $h$ at which the expected deviation is half of today's; for $0 < \phi < 1$,
+
+$$
+\phi^h = \tfrac{1}{2} \;\Rightarrow\; h = \frac{\ln(1/2)}{\ln \phi} = -\frac{\ln 2}{\ln \phi} \text{ periods},
+$$
+
+or $h\,\Delta t$ in calendar time ($\Delta t$ = 1 day here). From the DF regression, $\phi = 1 + \beta$, so
+
+$$
+h = -\frac{\ln 2}{\ln(1 + \beta)} \;\approx\; -\frac{\ln 2}{\beta} \qquad \text{when } \beta \text{ is small.}
+$$
+
+The approximation overstates $h$ by a factor of about $1 + |\beta|/2$, roughly a third of a day (13.9 instead of 13.5 days for $\phi = 0.95$).
+
+### D. Ornstein-Uhlenbeck and the AR(1) {#app-ou}
+
+The OU equation (@eq-ou) has an exact solution over a step $\Delta t$:
+
+$$
+Z_{t+\Delta t} = \theta + e^{-\kappa \Delta t}(Z_t - \theta) + \eta_t, \qquad \eta_t \ \text{i.i.d. normal.}
+$$
+
+This is an AR(1) with $\phi = e^{-\kappa \Delta t}$, so the half-life is the same in discrete and continuous time:
+
+$$
+h = -\frac{\ln 2}{\ln \phi}\,\Delta t = -\frac{\ln 2}{-\kappa \Delta t}\,\Delta t = \frac{\ln 2}{\kappa} .
+$$
+
+Other discretizations give slightly different values of $\phi$:
+
+| Discretization | $\phi$ |
+|---|---|
+| Exact (above) | $e^{-\kappa \Delta t}$ |
+| Alexander, eq. II.5.41 ($\Delta t = 1$) | $1 / (1 + \kappa)$ |
+| Simplest (Euler); gives the approximation of Appendix C | $1 - \kappa \Delta t$ |
+
+All agree for small $\kappa \Delta t$, and mean reversion is the same condition in every version: $\kappa > 0$, that is, $\phi < 1$.
+
+### E. Notes on the sources
+
+::: {.callout-note collapse="true" title="Notes for readers of the sources"}
+- **Alexander, Table II.5.2.** The book labels the rows of this table by the number of lags of the ADF test, but the values match MacKinnon's critical values by number of *variables*: row 1 is the plain DF test on one series (−2.86 at 5%), row 2 is Engle-Granger with two series (−3.34 at 5%; −3.36 with 250 observations, as in @tbl-critical), and so on. The ADF critical values themselves barely depend on the number of lags. Read the rows as the number of variables in the cointegrating regression, which makes it exactly the table needed for Engle-Granger. This also affects Example II.5.8: with the usual ADF critical values (about −2.87 at 5%), the ADF(2) statistics there (−2.98 and −2.96) still reject a unit root at 5%.
+- **Dr. Nickel, part 3.** The QUAL3/RENT3 example compares the residual statistic (−4.60) with the DF values (−2.87 at 5%, −3.44 at 1%). The conclusion survives the Engle-Granger value (about −3.9 at 1%), but the method needs the Engle-Granger table, as he acknowledges in the comments of the post. The same issue matters more in part 4, where many pairs are tested at once.
+:::
+
+### References
+
+- Alexander, C. (2008). *Market Risk Analysis, Vol. II: Practical Financial Econometrics*, ch. II.5. Wiley.
+- Dr. Nickel (2015–2016). *Long-Short através de Cointegração*, parts [1](https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-1/), [2](https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-2/), [3](https://drnickel.wordpress.com/2015/04/03/long-short-atraves-de-cointegracao-parte-3/) and [4](https://drnickel.wordpress.com/2016/11/05/long-short-atraves-de-cointegracao-parte-4/).
+- Engle, R. F. & Granger, C. W. J. (1987). Co-integration and error correction: representation, estimation, and testing. *Econometrica*, 55(2).
+- Granger, C. W. J. & Newbold, P. (1974). Spurious regressions in econometrics. *Journal of Econometrics*, 2(2).
+- MacKinnon, J. G. (2010). Critical values for cointegration tests. Queen's Economics Department Working Paper No. 1227.
+- Murray, M. P. (1994). A drunk and her dog: an illustration of cointegration and error correction. *The American Statistician*, 48(1).
+- Phillips, P. C. B. (1986). Understanding spurious regressions in econometrics. *Journal of Econometrics*, 33(3).
+- Stock, J. H. & Watson, M. W. (1988). Testing for common trends. *Journal of the American Statistical Association*, 83(404).
