@@ -10,7 +10,1747 @@
 <atom:link href="https://gustavobjorgefo.github.io/investigatingseries/index.xml" rel="self" type="application/rss+xml"/>
 <description>Exploring financial markets through data, models and code.</description>
 <generator>quarto-1.10.19</generator>
-<lastBuildDate>Sat, 31 Oct 2026 15:00:00 GMT</lastBuildDate>
+<lastBuildDate>Sat, 05 Dec 2026 15:00:00 GMT</lastBuildDate>
+<item>
+  <title>Investigating Series #6 – Cointegration: when two random walks belong together</title>
+  <link>https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/</link>
+  <description><![CDATA[ 
+
+
+
+
+<!-- v1 — author's rewrite, revised 2026-12-01. -->
+<section id="tldr" class="level2">
+<h2 class="anchored" data-anchor-id="tldr">TL;DR</h2>
+<ul>
+<li>A stock price behaves like a <strong>random walk</strong>: there is no level it goes back to, so its past does not tell you where it will be. A <em>combination</em> of two prices, however, can still be stationary. That is <strong>cointegration</strong>, and it is what a pairs trader is really betting on.</li>
+<li><strong>Correlation is not cointegration.</strong> Correlation measures how <em>returns</em> move together; cointegration measures whether <em>prices</em> stay tied in the long run. One does not imply the other.</li>
+<li>Regressing one random walk on another, independent one gives a “significant” slope in <strong>90% of cases</strong> with 500 observations, and more data makes it worse. This is why ordinary regression cannot tell you whether a pair is real.</li>
+<li>The Engle-Granger test fixes this, but it has its <strong>own critical values</strong>. Testing the residuals of the pair regression against the usual Dickey-Fuller table “finds” cointegration in <strong>14.7%</strong> of pairs of independent random walks at a nominal 5% — a false positive (type I error) almost three times as often as promised.</li>
+<li>The regression that tests the spread for stationarity also measures how fast it comes back to its mean — its <strong>half-life</strong>. That is what turns a statistical property into a trading rule.</li>
+</ul>
+<div id="cell-fig-common-trend" class="cell" data-fig-height="5" data-execution_count="3">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb1" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb1-1">fig, (ax_top, ax_bottom) <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">5</span>), sharex<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">True</span>,</span>
+<span id="cb1-2">                                        gridspec_kw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>{<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"height_ratios"</span>: [<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>]})</span>
+<span id="cb1-3">ax_top.plot(np.exp(x_ct), color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"X"</span>)</span>
+<span id="cb1-4">ax_top.plot(np.exp(y_ct), color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Y"</span>)</span>
+<span id="cb1-5">ax_top.set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Price"</span>)</span>
+<span id="cb1-6">ax_top.legend(loc<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"upper left"</span>)</span>
+<span id="cb1-7">ax_top.set_title(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"Return correlation </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>returns_corr_ct<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.2f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">  ·  Engle-Granger p-value </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>fmt_p(eg_p)<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span>)</span>
+<span id="cb1-8"></span>
+<span id="cb1-9">mu, sd <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> z_hat.mean(), z_hat.std()</span>
+<span id="cb1-10">ax_bottom.plot(z_hat, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>], lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.2</span>)</span>
+<span id="cb1-11">ax_bottom.axhline(mu, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>)</span>
+<span id="cb1-12"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> k <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> (<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>):</span>
+<span id="cb1-13">    ax_bottom.axhline(mu <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">+</span> k <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span> sd, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>, ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"--"</span>)</span>
+<span id="cb1-14">ax_bottom.set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Spread  $</span><span class="ch" style="color: #20794D;
+background-color: null;
+font-style: inherit;">\\</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">hat Z_t$"</span>)</span>
+<span id="cb1-15">ax_bottom.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Trading day"</span>)</span>
+<span id="cb1-16">ax_bottom.set_title(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"Spread with $</span><span class="ch" style="color: #20794D;
+background-color: null;
+font-style: inherit;">\\</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">hat</span><span class="ch" style="color: #20794D;
+background-color: null;
+font-style: inherit;">\\</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">beta_2$ = </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>b2<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.2f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> (true: 1.25)  ·  half-life </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>hl_hat<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.0f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> days "</span></span>
+<span id="cb1-17">                    <span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"(true: </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>hl_true<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.1f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">)"</span>)</span>
+<span id="cb1-18">plt.tight_layout()</span>
+<span id="cb1-19">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-common-trend" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-common-trend-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-common-trend-output-1.png" width="971" height="542" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-common-trend-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;1: Two simulated prices that share one stochastic trend. Each one wanders like a random walk (top), but the spread between them keeps coming back to its mean (bottom): the drunk and her dog. Bands at ±2σ of the spread, estimated over the whole sample — an in-sample illustration only.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+</section>
+<section id="question" class="level2">
+<h2 class="anchored" data-anchor-id="question">Question</h2>
+<p>The idea behind pairs trading is simple: find two assets that “move together”. When one runs ahead, sell it and buy the one that lagged, and wait for them to meet again. The whole trade hangs on that last step. <strong>Why should they meet again?</strong> And, more important, how do we tell a real relationship from two series that just happened to drift the same way for a while?</p>
+<p>Correlation does not answer this question, and ordinary regression gives misleading answers. This post builds the answer from the ground up — stationarity, random walks, unit-root tests, cointegration and the Engle-Granger method — with one simulation per idea, so that each claim comes with a number. It is the theory behind the backtests I plan to run in future posts.</p>
+<p>The path follows Dr.&nbsp;Nickel’s excellent series <em>Long-Short através de Cointegração</em> (<a href="https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-1/">part 1</a>, <a href="https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-2/">part 2</a>), where I first met the topic and to which I am very grateful. What I do here is revisit it, testing each idea with simulations. If the fundamentals feel shaky, read his posts first.</p>
+<p>The notation and the formal results follow Carol Alexander, <em>Market Risk Analysis</em>, Vol. II, ch.&nbsp;5, “Time Series Models and Cointegration”. Section numbers such as §II.5.4 refer to that chapter.</p>
+</section>
+<section id="hypothesis-theory" class="level2">
+<h2 class="anchored" data-anchor-id="hypothesis-theory">Hypothesis / Theory</h2>
+<p><strong>Hypothesis.</strong> Prices are close to random walks. If so, the standard regression toolkit will find relationships that are not there — and a cointegration test will protect us only if it uses critical values built for <em>estimated</em> residuals. The simulations in Results measure how often these traps lead to wrong conclusions.</p>
+<div class="callout callout-style-default callout-note callout-titled" title="Notation">
+<div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-1-contents" aria-controls="callout-1" aria-expanded="false" aria-label="Toggle callout">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+<span class="screen-reader-only">Note</span>Notation
+</div>
+<div class="callout-btn-toggle d-inline-block border-0 py-1 ps-1 pe-0 float-end"><i class="callout-toggle"></i></div>
+</div>
+<div id="callout-1" class="callout-1-contents callout-collapse collapse">
+<div class="callout-body-container callout-body">
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Symbol</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td><img src="https://latex.codecogs.com/png.latex?%5Cvarepsilon_t%20%5Csim%20%5Ctext%7Bi.i.d.%7D(0,%20%5Csigma%5E2)"></td>
+<td>a shock: independent over time, mean zero, constant variance</td>
+</tr>
+<tr class="even">
+<td><img src="https://latex.codecogs.com/png.latex?X_t%20%5Csim%20I(0)"></td>
+<td><img src="https://latex.codecogs.com/png.latex?X"> is stationary</td>
+</tr>
+<tr class="odd">
+<td><img src="https://latex.codecogs.com/png.latex?X_t%20%5Csim%20I(1)"></td>
+<td><img src="https://latex.codecogs.com/png.latex?X"> is integrated of order one: not stationary, but its first difference <img src="https://latex.codecogs.com/png.latex?%5CDelta%20X_t%20=%20X_t%20-%20X_%7Bt-1%7D"> is</td>
+</tr>
+<tr class="even">
+<td><img src="https://latex.codecogs.com/png.latex?%5Cphi"></td>
+<td>coefficient of an AR(1)</td>
+</tr>
+<tr class="odd">
+<td><img src="https://latex.codecogs.com/png.latex?%5Cbeta"></td>
+<td>slope of the Dickey-Fuller regression, <img src="https://latex.codecogs.com/png.latex?%5Cbeta%20=%20%5Cphi%20-%201"></td>
+</tr>
+<tr class="even">
+<td><img src="https://latex.codecogs.com/png.latex?%5Cbeta_1,%20%5Cbeta_2"></td>
+<td>constant and slope of the cointegrating regression; <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> is the hedge ratio</td>
+</tr>
+<tr class="odd">
+<td><img src="https://latex.codecogs.com/png.latex?Z_t"></td>
+<td>disequilibrium term — in a pair, the spread</td>
+</tr>
+<tr class="even">
+<td><img src="https://latex.codecogs.com/png.latex?%5Ckappa"></td>
+<td>speed of mean reversion in continuous time</td>
+</tr>
+</tbody>
+</table>
+<p>A few letters differ from the book. Alexander writes <img src="https://latex.codecogs.com/png.latex?%5Cvarrho"> for the AR(1) coefficient (here <img src="https://latex.codecogs.com/png.latex?%5Cphi">) and <img src="https://latex.codecogs.com/png.latex?%5Cvarphi"> for the speed of mean reversion (here <img src="https://latex.codecogs.com/png.latex?%5Ckappa">, to keep <img src="https://latex.codecogs.com/png.latex?%5Cphi"> for the AR(1)). She also uses <img src="https://latex.codecogs.com/png.latex?%5Cbeta"> for both the Dickey-Fuller slope and the cointegrating coefficient; here the second one is always <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2">.</p>
+</div>
+</div>
+</div>
+<section id="stationarity-and-the-first-order-autoregressive-model-ar1" class="level3">
+<h3 class="anchored" data-anchor-id="stationarity-and-the-first-order-autoregressive-model-ar1">Stationarity and the first-order autoregressive model, AR(1)</h3>
+<p>A stationary series has a level it keeps coming back to: its unconditional mean. Hit the series with a shock, an unusually large move, and the shock fades with time. This is the property a pairs trader bets on — not for the prices themselves, but for the spread between them.</p>
+<p>Formally, <img src="https://latex.codecogs.com/png.latex?X_t"> is (weakly) stationary when its mean and variance are finite and constant (asset prices fail this), and the covariance between <img src="https://latex.codecogs.com/png.latex?X_t"> and <img src="https://latex.codecogs.com/png.latex?X_%7Bt-s%7D"> depends only on the distance <img src="https://latex.codecogs.com/png.latex?s"> (Alexander, §II.5.2.1). The simplest stationary model is the first-order autoregression, AR(1):</p>
+<p><span id="eq-ar1"><img src="https://latex.codecogs.com/png.latex?%0AX_t%20=%20%5Calpha%20+%20%5Cphi%20X_%7Bt-1%7D%20+%20%5Cvarepsilon_t,%20%5Cqquad%20%5Cvarepsilon_t%20%5Csim%20%5Ctext%7Bi.i.d.%7D(0,%20%5Csigma%5E2).%0A%5Ctag%7B1%7D"></span></p>
+<p>It is stationary if and only if <img src="https://latex.codecogs.com/png.latex?%7C%5Cphi%7C%20%3C%201"> — the absolute value matters: with <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%20-1.5"> the series explodes, oscillating. When it is stationary, its mean, variance and autocorrelation are</p>
+<p><span id="eq-ar1-moments"><img src="https://latex.codecogs.com/png.latex?%0AE%5BX_t%5D%20=%20%5Cfrac%7B%5Calpha%7D%7B1-%5Cphi%7D,%20%5Cqquad%20V%5BX_t%5D%20=%20%5Cfrac%7B%5Csigma%5E2%7D%7B1-%5Cphi%5E2%7D,%20%5Cqquad%20%5Ctext%7Bcorr%7D(X_t,%20X_%7Bt-s%7D)%20=%20%5Cphi%5E%7Bs%7D.%0A%5Ctag%7B2%7D"></span></p>
+<p>The derivation is in Appendix A, and Dr.&nbsp;Nickel’s part 2 gives an intuitive introduction to the AR(1).</p>
+<p>The last expression says that a shock is still worth <img src="https://latex.codecogs.com/png.latex?%5Cphi%5Es"> of its size <img src="https://latex.codecogs.com/png.latex?s"> periods later. The time it takes to lose half of it is the <strong>half-life</strong>, <img src="https://latex.codecogs.com/png.latex?h%20=%20-%5Cln%202%20/%20%5Cln%20%5Cphi">: about 6.6 periods for <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.9">, and 69 for <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.99"> (Figure&nbsp;2).</p>
+</section>
+<section id="random-walks-and-stochastic-trends" class="level3">
+<h3 class="anchored" data-anchor-id="random-walks-and-stochastic-trends">Random walks and stochastic trends</h3>
+<p>Set <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%201"> and the memory of the series never fades: the current value is the starting point plus the sum of every shock received so far. If markets are efficient, new information arrives as a shock that does not depend on the current price, and prices behave the same way:</p>
+<p><span id="eq-rw"><img src="https://latex.codecogs.com/png.latex?%0AX_t%20=%20%5Calpha%20+%20X_%7Bt-1%7D%20+%20%5Cvarepsilon_t%20%5Cquad%5CLongrightarrow%5Cquad%20X_t%20=%20X_0%20+%20%5Calpha%20t%20+%20%5Csum_%7Bs=1%7D%5E%7Bt%7D%20%5Cvarepsilon_s%20.%0A%5Ctag%7B3%7D"></span></p>
+<p>The sum of all past shocks is a <strong>stochastic trend</strong>. Its variance, <img src="https://latex.codecogs.com/png.latex?t%5Csigma%5E2">, grows without bound, so <img src="https://latex.codecogs.com/png.latex?X_t"> is not stationary — but its first difference, <img src="https://latex.codecogs.com/png.latex?%5CDelta%20X_t%20=%20%5Calpha%20+%20%5Cvarepsilon_t">, is. A series that becomes stationary after one difference is <strong>integrated of order one</strong>, <img src="https://latex.codecogs.com/png.latex?X_t%20%5Csim%20I(1)">. Dr.&nbsp;Nickel defines <img src="https://latex.codecogs.com/png.latex?I(0)"> and <img src="https://latex.codecogs.com/png.latex?I(1)"> in part 1, and part 2 shows the same idea through the AR(1) with a unit root.</p>
+<p>On a chart, a random walk with drift looks a lot like a series that fluctuates around a straight line, <img src="https://latex.codecogs.com/png.latex?X_t%20=%20%5Calpha%20+%20%5Cbeta%20t%20+%20%5Cvarepsilon_t"> (a <em>deterministic</em> trend). They are not the same thing. Removing a fitted line turns the deterministic trend into a stationary series, while the random walk with drift is still a random walk (Figure&nbsp;3). This is why a trend line drawn on a price chart does not make the deviations from it mean-revert.</p>
+<p>Throughout this post we work with <strong>log prices</strong>. A log price that follows a random walk is the discrete-time counterpart of geometric Brownian motion, the standard continuous-time model for stock prices, and Alexander notes that running cointegration on log prices is the standard choice (§II.5.4). So, for two assets with prices <img src="https://latex.codecogs.com/png.latex?P%5EX_t"> and <img src="https://latex.codecogs.com/png.latex?P%5EY_t">, we write <img src="https://latex.codecogs.com/png.latex?X_t%20=%20%5Cln%20P%5EX_t"> and <img src="https://latex.codecogs.com/png.latex?Y_t%20=%20%5Cln%20P%5EY_t">, and the relationship a pair trader cares about is the linear one</p>
+<p><span id="eq-pair"><img src="https://latex.codecogs.com/png.latex?%0AX_t%20=%20%5Cbeta_1%20+%20%5Cbeta_2%20Y_t%20+%20Z_t%20,%0A%5Ctag%7B4%7D"></span></p>
+<p>where <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> is the <strong>hedge ratio</strong> and <img src="https://latex.codecogs.com/png.latex?Z_t"> the <strong>spread</strong>: the part of <img src="https://latex.codecogs.com/png.latex?X_t"> that the regression line <img src="https://latex.codecogs.com/png.latex?%5Cbeta_1%20+%20%5Cbeta_2%20Y_t"> does not explain. Taking the change from one day to the next, the constant drops out:</p>
+<p><span id="eq-spread-return"><img src="https://latex.codecogs.com/png.latex?%0A%5CDelta%20Z_t%20=%20%5CDelta%20X_t%20-%20%5Cbeta_2%20%5C,%20%5CDelta%20Y_t%20=%20r%5EX_t%20-%20%5Cbeta_2%20%5C,%20r%5EY_t%20,%0A%5Ctag%7B5%7D"></span></p>
+<p>where <img src="https://latex.codecogs.com/png.latex?r_t"> are log returns. Logs therefore change how we read the hedge ratio: <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> becomes a long-run elasticity — the percentage move in <img src="https://latex.codecogs.com/png.latex?X"> for a 1% move in <img src="https://latex.codecogs.com/png.latex?Y">. In money terms, Equation&nbsp;5 says that the spread is traded as $1 of <img src="https://latex.codecogs.com/png.latex?X"> against <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> dollars of <img src="https://latex.codecogs.com/png.latex?Y">, not as a ratio of shares.</p>
+</section>
+<section id="spurious-regression" class="level3">
+<h3 class="anchored" data-anchor-id="spurious-regression">Spurious regression</h3>
+<p>Two independent random walks will often, just by chance, drift in the same direction for a long stretch. Regress one on the other and ordinary least squares (OLS) will confirm a relationship, even though it was produced by chance alone.</p>
+<p>This is the <strong>spurious regression</strong> problem (Granger &amp; Newbold, 1974). When both variables are <img src="https://latex.codecogs.com/png.latex?I(1)">, the t-ratio and the <img src="https://latex.codecogs.com/png.latex?R%5E2"> no longer follow their usual distributions, and the t-ratio grows with the sample size (Phillips, 1986; Alexander, §II.5.3.4). In our simulation, regressing one random walk on another, independent one gives a “significant” slope at 5% in 90% of cases with 500 observations. The same regression on two series of pure noise — independent draws with no trend — gives 5.2%, as the test promises (Figure&nbsp;4).</p>
+<p>Does this mean that regressing one price on another is useless? No.&nbsp;There is one exception, and it is the basis of the cointegration approach to pairs trading: the case in which the two series <em>are</em> cointegrated, that is, when some <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> in Equation&nbsp;4 leaves a stationary spread <img src="https://latex.codecogs.com/png.latex?Z_t">.</p>
+<p>In that case, estimating Equation&nbsp;4 by OLS on the log prices themselves (not on their returns) works, and works well. With the true <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2">, the residual stays in a band around its mean. With any other value, part of the random walk is left in the residual, and its variance keeps growing as the sample gets longer. OLS picks the <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> with the smallest residual variance, so it is pulled toward the true value — and the longer the sample, the stronger the pull. In technical terms, the estimate is <em>consistent</em>, and its error shrinks even faster than in an ordinary regression (§II.5.4.5).</p>
+<p>The catch is that the regression output looks the same in both cases: a “significant” slope and a reasonable <img src="https://latex.codecogs.com/png.latex?R%5E2">. Nothing in it tells us whether the pair is cointegrated or the relationship is spurious. To tell them apart, we have to test whether the residual <img src="https://latex.codecogs.com/png.latex?Z_t"> still contains a random walk — a <strong>unit root</strong>. That is the subject of the next section.</p>
+</section>
+<section id="testing-for-a-unit-root" class="level3">
+<h3 class="anchored" data-anchor-id="testing-for-a-unit-root">Testing for a unit root</h3>
+<p>Cointegration, defined formally in the next section, is a property of two <strong>non-stationary</strong> series, each one <img src="https://latex.codecogs.com/png.latex?I(1)">, whose spread is stationary. The unit-root test is used twice: first on each series alone, to confirm that it is <img src="https://latex.codecogs.com/png.latex?I(1)">; then on the spread, to check whether the combination is stationary. To tell an <img src="https://latex.codecogs.com/png.latex?I(1)"> series from a stationary one, subtract <img src="https://latex.codecogs.com/png.latex?X_%7Bt-1%7D"> from both sides of the AR(1) in Equation&nbsp;1:</p>
+<p><span id="eq-df"><img src="https://latex.codecogs.com/png.latex?%0A%5CDelta%20X_t%20=%20%5Calpha%20+%20%5Cbeta%20X_%7Bt-1%7D%20+%20%5Cvarepsilon_t,%20%5Cqquad%20%5Cbeta%20=%20%5Cphi%20-%201,%0A%5Ctag%7B6%7D"></span></p>
+<p><img src="https://latex.codecogs.com/png.latex?%0AH_0:%20%5Cbeta%20=%200%20%5C;%5C;%20(%5Cphi%20=%201,%5C%20X_t%20%5Csim%20I(1))%20%5Cqquad%20%5Ctext%7Bvs.%7D%20%5Cqquad%20H_1:%20%5Cbeta%20%3C%200%20%5C;%5C;%20(%5Cphi%20%3C%201,%5C%20X_t%20%5Csim%20I(0)).%0A"></p>
+<p>This is the <strong>Dickey-Fuller (DF) test</strong> (Appendix B). The statistic is the usual t-ratio of <img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta">, but under <img src="https://latex.codecogs.com/png.latex?H_0"> the regressor <img src="https://latex.codecogs.com/png.latex?X_%7Bt-1%7D"> is itself a random walk, so the t-ratio does not follow a Student t distribution. It follows the Dickey-Fuller distribution, which is shifted to the left: with 250 observations the 5% critical value is −2.87, against −1.65 for a one-sided t-test. We reject a unit root only if the statistic is <em>more negative</em> than that value.</p>
+<p>Three practical points:</p>
+<ul>
+<li><strong>Augmented Dickey-Fuller (ADF).</strong> If the residuals are autocorrelated, add lagged differences, <img src="https://latex.codecogs.com/png.latex?%5Cgamma_1%20%5CDelta%20X_%7Bt-1%7D%20+%20%5Cdots%20+%20%5Cgamma_q%20%5CDelta%20X_%7Bt-q%7D">. The statistic is still the t-ratio of <img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta">. The number of lags <img src="https://latex.codecogs.com/png.latex?q"> matters; <code>statsmodels</code> chooses it by an information criterion (AIC) by default.</li>
+<li><strong>Not rejecting is not proving.</strong> Failing to reject <img src="https://latex.codecogs.com/png.latex?H_0"> says only that there is no evidence against a unit root. To conclude that <img src="https://latex.codecogs.com/png.latex?X_t%20%5Csim%20I(1)"> — and not <img src="https://latex.codecogs.com/png.latex?I(2)"> — also test <img src="https://latex.codecogs.com/png.latex?%5CDelta%20X_t"> and reject a unit root there.</li>
+<li><strong>Low power.</strong> When <img src="https://latex.codecogs.com/png.latex?%5Cphi"> is close to 1 (so <img src="https://latex.codecogs.com/png.latex?%5Cbeta"> is close to 0), the test struggles to tell a slow stationary series from a random walk, and often fails to reject <img src="https://latex.codecogs.com/png.latex?H_0"> even when the series is stationary. With one year of daily data, a series with a half-life of 34 days is recognized as stationary in only 13% of samples (Figure&nbsp;5). Alexander notes that this is why interest rates, credit spreads and implied volatilities often look <img src="https://latex.codecogs.com/png.latex?I(1)"> in the data (§II.5.3.7).</li>
+</ul>
+</section>
+<section id="cointegration" class="level3">
+<h3 class="anchored" data-anchor-id="cointegration">Cointegration</h3>
+<div class="callout callout-style-default callout-tip callout-titled" title="Intuition: the drunk and her dog">
+<div class="callout-header d-flex align-content-center">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+<span class="screen-reader-only">Tip</span>Intuition: the drunk and her dog
+</div>
+</div>
+<div class="callout-body-container callout-body">
+<p>A drunk leaves the bar with her dog. Each of them wanders at random — the dog sniffs here and there, she staggers along. Watch either one alone and you see a random walk. But every time the dog strays too far, she calls it, and it comes back; every time she loses sight of it, she walks toward it. Neither position can be predicted, yet <strong>the distance between them</strong> stays bounded. That distance is stationary. (The metaphor is Murray’s, 1994; Dr.&nbsp;Nickel uses it in part 1.)</p>
+</div>
+</div>
+<p>Formally, two series <img src="https://latex.codecogs.com/png.latex?X_t,%20Y_t%20%5Csim%20I(1)"> are <strong>cointegrated</strong> if there is a coefficient <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> such that</p>
+<p><span id="eq-coint"><img src="https://latex.codecogs.com/png.latex?%0AZ_t%20=%20X_t%20-%20%5Cbeta_2%20Y_t%20%5Csim%20I(0).%0A%5Ctag%7B7%7D"></span></p>
+<p>This is the spread of Equation&nbsp;4, up to the constant <img src="https://latex.codecogs.com/png.latex?%5Cbeta_1">, which only sets its mean.</p>
+<p><img src="https://latex.codecogs.com/png.latex?Z_t"> is the <strong>disequilibrium term</strong> — in a pair, the spread. The mean of the spread defines the long-run equilibrium between the two prices, and <img src="https://latex.codecogs.com/png.latex?(1,%20-%5Cbeta_2)"> is the <strong>cointegrating vector</strong>.</p>
+<p>Both series must be <img src="https://latex.codecogs.com/png.latex?I(1)">: cointegration means <em>sharing a stochastic trend</em>, and a stationary series has no trend to share. (And if you found a stationary price, you could trade it directly, with no pair needed.) That is why we first confirm that both series are <img src="https://latex.codecogs.com/png.latex?I(1)"> with the Dickey-Fuller test.</p>
+<p>To see this clearly — and to simulate cointegrated pairs — we can use the common-trend model of Stock &amp; Watson (1988) (§II.5.4.2):</p>
+<p><span id="eq-common-trend"><img src="https://latex.codecogs.com/png.latex?%0AX_t%20=%20W_t%20+%20%5Cvarepsilon%5EX_t,%20%5Cqquad%20Y_t%20=%20W_t%20+%20%5Cvarepsilon%5EY_t,%20%5Cqquad%20W_t%20=%20W_%7Bt-1%7D%20+%20%5Cvarepsilon%5EW_t%20.%0A%5Ctag%7B8%7D"></span></p>
+<p>Both prices carry the same random walk <img src="https://latex.codecogs.com/png.latex?W_t">, plus noise of their own. The difference <img src="https://latex.codecogs.com/png.latex?X_t%20-%20Y_t%20=%20%5Cvarepsilon%5EX_t%20-%20%5Cvarepsilon%5EY_t"> has no random walk left in it, so it is stationary. The noise may still have some short memory: in our simulation it is an AR(1). The pair in Figure&nbsp;1 is built this way, with <img src="https://latex.codecogs.com/png.latex?Y"> loading 0.8 on the trend — so the true <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> is 1.25, not 1 — and with autocorrelated noise, so the spread takes time to come back.</p>
+</section>
+<section id="correlation-is-not-cointegration" class="level3">
+<h3 class="anchored" data-anchor-id="correlation-is-not-cointegration">Correlation is not cointegration</h3>
+<p>The two concepts are related, but they are not the same. <strong>Correlation</strong> is about <em>returns</em>: how two prices move together from one close to the next. <strong>Cointegration</strong> is about <em>prices</em>: whether they stay tied over months and years (§II.5.4.1).</p>
+<p>They can disagree completely (Figure&nbsp;6). Two prices can be strongly cointegrated with a low return correlation, and two prices can have highly correlated returns and still not be cointegrated. In the first case, the daily noise dominates the returns, but in the long run the prices stay tied. In the second, the returns move together day to day, but the prices drift apart for good.</p>
+<p>A pair chosen only for its correlation has nothing that forces the spread back. As Alexander points out, return correlations shift a lot over time, and since returns forget any trend, correlation only speaks to the short run.</p>
+<p>Cointegration does not replace correlation, though: it adds a step. The long-run equilibrium comes first; the short-run dynamics of returns are then modelled around it, with an error correction model.</p>
+</section>
+<section id="engle-granger-and-the-critical-value-trap" class="level3">
+<h3 class="anchored" data-anchor-id="engle-granger-and-the-critical-value-trap">Engle-Granger, and the critical-value trap</h3>
+<p>The <strong>Engle-Granger method</strong> (Engle &amp; Granger, 1987; §II.5.4.5) tests cointegration in three steps:</p>
+<ol type="1">
+<li><p>Test both series for a unit root: they must be <img src="https://latex.codecogs.com/png.latex?I(1)"> — a unit root in the (log) prices and none in the first differences, the returns.</p></li>
+<li><p>Run the <strong>cointegrating regression</strong> by OLS, with a constant, and keep the residuals: <span id="eq-eg"><img src="https://latex.codecogs.com/png.latex?X_t%20=%20%5Cbeta_1%20+%20%5Cbeta_2%20Y_t%20+%20%5Cvarepsilon_t,%20%5Cqquad%20%5Chat%20Z_t%20=%20X_t%20-%20%5Chat%5Cbeta_1%20-%20%5Chat%5Cbeta_2%20Y_t%20.%20%5Ctag%7B9%7D"></span></p>
+<p>This is Equation&nbsp;4 estimated by OLS; the residuals <img src="https://latex.codecogs.com/png.latex?%5Chat%20Z_t"> are the estimated spread.</p></li>
+<li><p>Test <img src="https://latex.codecogs.com/png.latex?%5Chat%20Z_t"> for a unit root. If the unit root is rejected, the series are cointegrated.</p></li>
+</ol>
+<p><strong>The trap is in step 3.</strong> OLS chooses <img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta_2"> to make the variance of the residuals as small as possible, so it picks the <em>most stationary-looking</em> combination of the two series, even when no stationary combination exists. The residuals therefore look more stationary than an observed series would, and the test needs <strong>its own critical values</strong>, even more negative than the Dickey-Fuller ones (MacKinnon, 2010). With two series and 250 observations, the 5% value is −3.36, not −2.87. Using the DF table instead makes 14.7% of pairs of <em>independent</em> random walks look cointegrated (Figure&nbsp;7). In Python, <code>statsmodels.tsa.stattools.coint</code> uses the right values; applying <code>adfuller</code> to the residuals does not.</p>
+<p><strong>The order matters, too.</strong> Regressing <img src="https://latex.codecogs.com/png.latex?X"> on <img src="https://latex.codecogs.com/png.latex?Y"> and regressing <img src="https://latex.codecogs.com/png.latex?Y"> on <img src="https://latex.codecogs.com/png.latex?X"> are different things. The first minimizes vertical distances; the second, horizontal ones. Each one pretends that one of the two prices has no noise of its own, so they give different <img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta_2"> and different residuals, and can disagree on whether the pair is cointegrated (§II.5.4.5). The practical answer is to test both directions, or to use the Johansen test, which treats both series symmetrically.</p>
+</section>
+<section id="from-spread-to-trade" class="level3">
+<h3 class="anchored" data-anchor-id="from-spread-to-trade">From spread to trade</h3>
+<p>Once the spread is stationary, two numbers run the trade. The <strong>z-score</strong>, <img src="https://latex.codecogs.com/png.latex?z_t%20=%20(%5Chat%20Z_t%20-%20%5Cmu)/%5Csigma">, measures how many standard deviations the spread is from its mean — how far it is from equilibrium. A classic rule enters at <img src="https://latex.codecogs.com/png.latex?%7Cz_t%7C%20%3E%202"> and exits when <img src="https://latex.codecogs.com/png.latex?z_t"> crosses zero, that is, when the spread returns to its mean. The <strong>half-life</strong> says how long to expect to wait.</p>
+<p>In continuous time, a mean-reverting spread is an <strong>Ornstein-Uhlenbeck</strong> process (Alexander, eq. II.5.40, with <img src="https://latex.codecogs.com/png.latex?%5Calpha%20=%200">):</p>
+<p><span id="eq-ou"><img src="https://latex.codecogs.com/png.latex?%0AdZ_t%20=%20%5Ckappa(%5Ctheta%20-%20Z_t)%5C,dt%20+%20%5Csigma%5C,%20dB_t%20,%0A%5Ctag%7B10%7D"></span></p>
+<p>where <img src="https://latex.codecogs.com/png.latex?%5Ctheta"> is the long-run level and <img src="https://latex.codecogs.com/png.latex?%5Ckappa"> the speed of mean reversion. Sampled at a step <img src="https://latex.codecogs.com/png.latex?%5CDelta%20t">, it is exactly an AR(1) with <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%20e%5E%7B-%5Ckappa%20%5CDelta%20t%7D"> (Appendix D), so</p>
+<p><span id="eq-half-life"><img src="https://latex.codecogs.com/png.latex?%0Ah%20=%20%5Cfrac%7B%5Cln%202%7D%7B%5Ckappa%7D%20=%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cln%20%5Cphi%7D%5C,%5CDelta%20t%20=%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cln(1%20+%20%5Cbeta)%7D%5C,%5CDelta%20t%20%5C;%5Capprox%5C;%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cbeta%7D%5C,%5CDelta%20t%20.%0A%5Ctag%7B11%7D"></span></p>
+<p>Here <img src="https://latex.codecogs.com/png.latex?%5Cbeta"> is the slope of the Dickey-Fuller regression (Equation&nbsp;6) run on the spread. The beauty is that <strong>the same regression that tests whether the spread is stationary also measures how fast it reverts.</strong> The two are tied together: a slow spread has a <img src="https://latex.codecogs.com/png.latex?%5Cbeta"> close to zero, which means a long half-life <em>and</em> a test with little power. That is why series such as volatility indices, which practitioners usually model as mean-reverting, so often fail stationarity tests (Figure&nbsp;5). For the pair in Figure&nbsp;1, the estimated half-life is 10 days, against a true value of 13.5.</p>
+<p>Keep in mind that the half-life describes the <em>expected</em> deviation. A real spread is noisy: entering at <img src="https://latex.codecogs.com/png.latex?%7Cz_t%7C%20=%202">, a trade usually takes longer than one half-life to reach the mean, and some trades take much longer.</p>
+<p>In this post, <img src="https://latex.codecogs.com/png.latex?%5Cmu">, <img src="https://latex.codecogs.com/png.latex?%5Csigma"> and <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2"> come from the whole sample. In a backtest they must come only from the past — a question for a future post.</p>
+</section>
+</section>
+<section id="data-method" class="level2">
+<h2 class="anchored" data-anchor-id="data-method">Data &amp; Method</h2>
+<p>All data in this post are <strong>simulated</strong>: Gaussian shocks, seed 2026, daily steps (250 observations ≈ one trading year). Each figure answers one question:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 20%">
+<col style="width: 20%">
+<col style="width: 20%">
+<col style="width: 20%">
+<col style="width: 20%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Figure</th>
+<th>Process</th>
+<th>Observations</th>
+<th>Replications</th>
+<th>Measured</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Figure&nbsp;1</td>
+<td>common trend; AR(1) noise with <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.95"></td>
+<td>750</td>
+<td>1</td>
+<td><img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta_2">, p-value, half-life</td>
+</tr>
+<tr class="even">
+<td>Figure&nbsp;2</td>
+<td>stationary AR(1), <img src="https://latex.codecogs.com/png.latex?I(0)">: <img src="https://latex.codecogs.com/png.latex?%5Cphi%20%5Cin%20%5C%7B0,%200.5,%200.9,%200.99%5C%7D"> (<img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200"> is i.i.d. noise), same shocks, +6σ shock on day 20</td>
+<td>250</td>
+<td>1</td>
+<td>how fast a shock fades</td>
+</tr>
+<tr class="odd">
+<td>Figure&nbsp;3</td>
+<td>random walk with drift vs.&nbsp;line + i.i.d. noise, same shocks</td>
+<td>250</td>
+<td>1</td>
+<td>residual after removing a fitted line</td>
+</tr>
+<tr class="even">
+<td>Figure&nbsp;4</td>
+<td>pairs of independent random walks, and pairs of independent i.i.d. series; OLS with a constant</td>
+<td>100 to 2,000</td>
+<td>5,000</td>
+<td>share of <img src="https://latex.codecogs.com/png.latex?%5Clvert%20t%20%5Crvert%20%3E%201.96"></td>
+</tr>
+<tr class="odd">
+<td>Figure&nbsp;5</td>
+<td>stationary AR(1), <img src="https://latex.codecogs.com/png.latex?I(0)">: <img src="https://latex.codecogs.com/png.latex?%5Cphi%20%5Cin%20%5C%7B0.85,%200.90,%200.93,%200.95,%200.97,%200.98,%200.99,%200.995%5C%7D"> (half-lives of about 4 to 140 days); plus a random walk (<img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%201">) to check that the test rejects only 5% of the time under <img src="https://latex.codecogs.com/png.latex?H_0"> (dashed line)</td>
+<td>250, 500, 1,000</td>
+<td>5,000</td>
+<td>rejection rate of the DF test at 5%</td>
+</tr>
+<tr class="even">
+<td>Figure&nbsp;6</td>
+<td>common-trend pair; correlated random walks with opposite drifts</td>
+<td>1,000</td>
+<td>1</td>
+<td>return correlation, Engle-Granger p-value</td>
+</tr>
+<tr class="odd">
+<td>Figure&nbsp;7</td>
+<td>DF on Engle-Granger residuals of independent random walks vs.&nbsp;DF on one random walk</td>
+<td>250</td>
+<td>20,000</td>
+<td>distribution of the statistic</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Tests.</strong> Dickey-Fuller without lags, since the simulated shocks are i.i.d. The single examples use <code>statsmodels</code> (<code>coint</code>, with a constant). The Monte Carlo experiments compute the same t-ratios with vectorized NumPy, for speed.</li>
+<li><strong>Critical values.</strong> MacKinnon (2010), through <code>statsmodels</code>, at the sample size of each experiment. The values simulated here match them (Table&nbsp;1).</li>
+<li><strong>What is <em>not</em> here.</strong> No market data, no costs, no trading. Those are for future posts.</li>
+</ul>
+</section>
+<section id="results" class="level2">
+<h2 class="anchored" data-anchor-id="results">Results</h2>
+<p><strong>A shock fades at a speed set by φ.</strong> With <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.9"> the large shock on day 20 is gone in a couple of weeks; with <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.99"> it persists for months, and the series wanders far from zero even though it is stationary (Figure&nbsp;2). This is why series that are modelled as stationary sometimes fail stationarity tests.</p>
+<div id="cell-fig-ar1" class="cell" data-fig-height="4.5" data-execution_count="4">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb2" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb2-1">fig, axes <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4.5</span>), sharex<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">True</span>)</span>
+<span id="cb2-2"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> ax, phi, color <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> <span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">zip</span>(axes.flat, PHIS_DEMO, CATEGORICAL):</span>
+<span id="cb2-3">    ax.plot(ar_demo[phi], color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>color, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.1</span>)</span>
+<span id="cb2-4">    ax.axhline(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>)</span>
+<span id="cb2-5">    ax.axvline(SHOCK_T, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>, ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">":"</span>)</span>
+<span id="cb2-6">    hl <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"no memory"</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">if</span> phi <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">==</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">else</span> <span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"half-life </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>half_life(phi)<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.1f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> days"</span></span>
+<span id="cb2-7">    ax.set_title(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"φ = </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>phi<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">  ·  </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>hl<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span>)</span>
+<span id="cb2-8"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> ax <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>]:</span>
+<span id="cb2-9">    ax.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Day"</span>)</span>
+<span id="cb2-10">plt.tight_layout()</span>
+<span id="cb2-11">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-ar1" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-ar1-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-ar1-output-1.png" width="982" height="487" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-ar1-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;2: Four AR(1) series built from the same shocks, with a +6σ shock on day 20 (dotted line). The closer φ is to 1, the slower the shock fades and the more a stationary series looks like a random walk.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>A fitted line removes the drift, not the random walk.</strong> Built from the same shocks and the same drift, the two series in Figure&nbsp;3 look alike, but they are not. After subtracting a fitted line, the deterministic-trend residual is noise around zero; the random-walk residual still wanders, with no level to return to.</p>
+<div id="cell-fig-trend" class="cell" data-fig-height="4.5" data-execution_count="5">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb3" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb3-1">fig, axes <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4.5</span>), sharex<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">True</span>)</span>
+<span id="cb3-2">series <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> {<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"stochastic"</span>: stochastic, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"deterministic"</span>: deterministic}</span>
+<span id="cb3-3">titles <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> {<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"stochastic"</span>: <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Random walk with drift"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"deterministic"</span>: <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Line + i.i.d. noise"</span>}</span>
+<span id="cb3-4"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> col, (name, s) <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> <span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">enumerate</span>(series.items()):</span>
+<span id="cb3-5">    axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, col].plot(s, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[col], lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.1</span>)</span>
+<span id="cb3-6">    axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, col].plot(t, s <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span> detrended[name], color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.0</span>, ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"--"</span>)</span>
+<span id="cb3-7">    axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, col].set_title(titles[name])</span>
+<span id="cb3-8">    axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, col].plot(detrended[name], color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[col], lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.1</span>)</span>
+<span id="cb3-9">    axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, col].axhline(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>)</span>
+<span id="cb3-10">    axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, col].set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Day"</span>)</span>
+<span id="cb3-11">axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>].set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Series"</span>)</span>
+<span id="cb3-12">axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>].set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Minus fitted line"</span>)</span>
+<span id="cb3-13">plt.tight_layout()</span>
+<span id="cb3-14">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-trend" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-trend-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-trend-output-1.png" width="981" height="487" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-trend-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;3: A stochastic trend (left) and a deterministic trend (right), same shocks and same drift. Top: the series and a fitted line. Bottom: what is left after removing the line — only the deterministic trend becomes stationary.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>Ordinary regression “finds” relationships between independent random walks, and more data makes it worse.</strong> At 500 observations, 90% of the regressions reject a zero slope at 5%; at 2,000, 95%. The t-ratios land far beyond ±1.96 — the median <img src="https://latex.codecogs.com/png.latex?%7Ct%7C"> is about 10, where a valid test would rarely leave ±2 (Figure&nbsp;4). The reason is that the slope does not settle at zero as the sample grows, while its standard error shrinks as if every observation were new information; in a random walk, today’s value is almost yesterday’s. The median <img src="https://latex.codecogs.com/png.latex?R%5E2"> is only 0.17: the fit looks ordinary, while the t-ratio says the relationship is overwhelming. A modest but “highly significant” link is exactly the kind of result an analyst would accept — and here it is pure chance.</p>
+<div id="cell-fig-spurious" class="cell" data-execution_count="6">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb4" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb4-1">fig, (ax1, ax2) <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3.6</span>), gridspec_kw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>{<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"width_ratios"</span>: [<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>]})</span>
+<span id="cb4-2">t500 <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> spurious[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">500</span>][<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"t"</span>]</span>
+<span id="cb4-3">ax1.hist(np.clip(t500, <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">60</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">60</span>), bins<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">80</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], alpha<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.85</span>)</span>
+<span id="cb4-4"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> v <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> (<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.96</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.96</span>):</span>
+<span id="cb4-5">    ax1.axvline(v, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.2</span>, ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"--"</span>)</span>
+<span id="cb4-6">ax1.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"t-ratio of the slope (clipped at ±60)"</span>)</span>
+<span id="cb4-7">ax1.set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Regressions"</span>)</span>
+<span id="cb4-8">ax1.set_title(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>spurious[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">500</span>][<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">'reject'</span>]<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.0%}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> outside ±1.96"</span>)</span>
+<span id="cb4-9"></span>
+<span id="cb4-10">ax2.plot(N_SPUR, [spurious[n][<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"reject"</span>] <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">100</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> n <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> N_SPUR], color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>],</span>
+<span id="cb4-11">         marker<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>MARKERS[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"independent random walks"</span>)</span>
+<span id="cb4-12">ax2.plot(N_SPUR, [reject_iid[n] <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">100</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> n <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> N_SPUR], color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>],</span>
+<span id="cb4-13">         marker<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>MARKERS[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"independent i.i.d. series"</span>)</span>
+<span id="cb4-14">ax2.set_xscale(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"log"</span>)</span>
+<span id="cb4-15">ax2.set_xticks(N_SPUR, [<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>n<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:,}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> n <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> N_SPUR])</span>
+<span id="cb4-16">ax2.set_ylim(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">100</span>)</span>
+<span id="cb4-17">ax2.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Observations"</span>)</span>
+<span id="cb4-18">ax2.set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">% r</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">ejecting a zero slope at 5%"</span>)</span>
+<span id="cb4-19">ax2.legend(loc<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"center right"</span>)</span>
+<span id="cb4-20">plt.tight_layout()</span>
+<span id="cb4-21">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-spurious" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-spurious-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-spurious-output-1.png" width="979" height="388" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-spurious-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;4: Spurious regression. Left: t-ratios of the slope in 5,000 regressions of one random walk on another, independent one (500 observations); the dashed lines are ±1.96. Right: the share of ‘significant’ slopes grows with the sample size for random walks, while independent i.i.d. series stay at the nominal 5%.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>The Dickey-Fuller test needs time to see mean reversion.</strong> With one year of data, a series with a half-life of 34 days (<img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.98">) is recognized as stationary in only 13% of samples; with four years, in 86% (Figure&nbsp;5). The rest are type II errors: failing to reject the null hypothesis (a unit root) when the series is in fact stationary. Under the null (<img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%201">), the test rejects at its nominal size, 5.0%, so the type I error is under control. Two lessons for pairs trading. First, a slow spread can be real and still fail the test. Second, the horizon of the sample matters more than the number of observations (§II.5.4.5): the test has to <em>see</em> the spread come back many times, so what gives it power is the number of half-lives the sample covers, not the number of data points.</p>
+<div id="cell-fig-df-power" class="cell" data-execution_count="7">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb5" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb5-1">fig, ax <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3.6</span>))</span>
+<span id="cb5-2">hl_axis <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> half_life(np.array(PHI_POW))</span>
+<span id="cb5-3"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> k, n <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> <span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">enumerate</span>(N_POW):</span>
+<span id="cb5-4">    ax.plot(hl_axis, power[n] <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span> <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">100</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[k], ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[k], marker<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>MARKERS[k], ms<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4</span>,</span>
+<span id="cb5-5">            label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>n<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:,}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> days (≈</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>n <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">//</span> YEAR<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> year</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">'s'</span> <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">if</span> n <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&gt;</span> YEAR <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">else</span> <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">''</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">)"</span>)</span>
+<span id="cb5-6">ax.axhline(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">5</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>, ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"--"</span>)</span>
+<span id="cb5-7">size_range <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> <span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span><span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">min</span>(size.values())<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.1%}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">–</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span><span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">max</span>(size.values())<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.1%}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span></span>
+<span id="cb5-8">ax.annotate(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"5% nominal size · measured on a random walk (φ = 1): </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>size_range<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span>, (hl_axis.<span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">min</span>(), <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">5</span>),</span>
+<span id="cb5-9">            xytext<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4</span>), textcoords<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"offset points"</span>, ha<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"left"</span>, fontsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">8</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>theme().text_muted)</span>
+<span id="cb5-10">ax.set_xscale(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"log"</span>)</span>
+<span id="cb5-11">ax.set_xticks([<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">5</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">10</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">20</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">50</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">100</span>], [<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"5"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"10"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"20"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"50"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"100"</span>])</span>
+<span id="cb5-12">ax.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Half-life (days)"</span>)</span>
+<span id="cb5-13">ax.set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">% o</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f samples rejecting a unit root"</span>)</span>
+<span id="cb5-14">ax.set_ylim(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">102</span>)</span>
+<span id="cb5-15">ax.legend(loc<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"upper right"</span>)</span>
+<span id="cb5-16">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-df-power" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-df-power-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-df-power-output-1.png" width="837" height="369" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-df-power-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;5: Power of the Dickey-Fuller test at 5%: the share of samples in which a stationary AR(1) is recognized as stationary, by half-life and sample size. The dashed line is the 5% the test should reject when the series is a random walk (φ = 1); the simulated rates are noted next to it. Slow mean reversion is hard to detect with one year of daily data.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>Low correlation, strong cointegration — and the reverse.</strong> The common-trend pair has a return correlation of 0.29 and an Engle-Granger p-value &lt; 0.001. The pair of correlated random walks has a return correlation of 0.80 and a p-value of 1.00: highly correlated, and drifting apart for good (Figure&nbsp;6). These are the two cases of Alexander’s Figures II.5.13 and II.5.14, and of Dr.&nbsp;Nickel’s part 1. Correlation and cointegration are related, but neither implies the other.</p>
+<div id="cell-fig-coint-vs-corr" class="cell" data-execution_count="8">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb6" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb6-1">fig, axes <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>, figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3.4</span>))</span>
+<span id="cb6-2"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> ax, pair, info, title <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> [</span>
+<span id="cb6-3">    (axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], coint_pair, pair_a, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Cointegrated, low correlation"</span>),</span>
+<span id="cb6-4">    (axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], corr_pair, pair_b, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Correlated, not cointegrated"</span>),</span>
+<span id="cb6-5">]:</span>
+<span id="cb6-6">    ax.plot(np.exp(pair[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>]), color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.1</span>)</span>
+<span id="cb6-7">    ax.plot(np.exp(pair[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>]), color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.1</span>)</span>
+<span id="cb6-8">    ax.set_title(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>title<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ch" style="color: #20794D;
+background-color: null;
+font-style: inherit;">\n</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">return corr. </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>info[<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">'corr'</span>]<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.2f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">  ·  EG p-value </span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>fmt_p(info[<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">'p'</span>])<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span>)</span>
+<span id="cb6-9">    ax.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Trading day"</span>)</span>
+<span id="cb6-10">axes[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>].set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Price"</span>)</span>
+<span id="cb6-11">plt.tight_layout()</span>
+<span id="cb6-12">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-coint-vs-corr" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-coint-vs-corr-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-coint-vs-corr-output-1.png" width="981" height="367" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-coint-vs-corr-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;6: Correlation measures returns, cointegration measures prices. Left: a cointegrated pair with low return correlation. Right: a pair with highly correlated returns that is not cointegrated.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<p><strong>On the common-trend pair, Engle-Granger gets close to the truth.</strong> The estimated hedge ratio is <img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta_2%20="> 1.15, against a true 1.25. OLS on the levels of cointegrated series is consistent, but biased downward in small samples — <img src="https://latex.codecogs.com/png.latex?Y">’s own noise flattens the slope — and this particular sample lands on the low side; the gap closes quickly as the sample grows. The test rejects “no cointegration” with a p-value &lt; 0.001, and the half-life estimated from the DF regression on the spread is 10 days, against a true 13.5 (Figure&nbsp;1, in the TL;DR). Estimated half-lives tend to come out short: within a sample, any series looks a bit more mean-reverting than it really is. In this simulation the return correlation is also high (0.91), though the left panel of Figure&nbsp;6 shows that it does not have to be.</p>
+<p><strong>Testing residuals against the DF table finds cointegration where there is none.</strong> The statistic computed on Engle-Granger residuals sits well to the left of the one computed on a single random walk, because OLS has already chosen the most stationary-looking combination (Figure&nbsp;7). Against the DF values of −2.87 and −3.46, 14.7% and 3.9% of pairs of independent random walks “pass” at a nominal 5% and 1% — about three and four times the nominal rates. The critical values simulated here match MacKinnon’s (Table&nbsp;1).</p>
+<div id="cell-fig-eg-critical" class="cell" data-execution_count="9">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb7" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb7-1">fig, ax <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> plt.subplots(figsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">9</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">3.6</span>))</span>
+<span id="cb7-2">bins <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> np.linspace(<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">6</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.5</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">121</span>)</span>
+<span id="cb7-3">ax.hist(stat_df, bins<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>bins, density<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">True</span>, histtype<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"step"</span>, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.4</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>],</span>
+<span id="cb7-4">        ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>LINE_STYLES[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"DF on one random walk"</span>)</span>
+<span id="cb7-5">ax.hist(stat_eg, bins<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>bins, density<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">True</span>, histtype<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"step"</span>, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1.4</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>],</span>
+<span id="cb7-6">        label<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"DF on Engle-Granger residuals"</span>)</span>
+<span id="cb7-7">dens, edges <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> np.histogram(stat_eg, bins<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>bins, density<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="va" style="color: #111111;
+background-color: null;
+font-style: inherit;">True</span>)</span>
+<span id="cb7-8">left <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> edges[:<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>] <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">&lt;</span> DF_5</span>
+<span id="cb7-9">ax.bar(edges[:<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>][left], dens[left], width<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>np.diff(edges)[left], align<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"edge"</span>,</span>
+<span id="cb7-10">       color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>CATEGORICAL[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>], alpha<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.25</span>, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>)</span>
+<span id="cb7-11">top <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span> ax.get_ylim()[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>]</span>
+<span id="cb7-12"><span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> value, label, dx, ha <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> [(DF_5, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"DF 5%"</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"left"</span>), (eg_mk[<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>], <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Engle-Granger 5%"</span>, <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">4</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"right"</span>)]:</span>
+<span id="cb7-13">    ax.axvline(value, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>REFERENCE_LINE, lw<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.9</span>, ls<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"--"</span>)</span>
+<span id="cb7-14">    ax.annotate(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>label<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">}</span><span class="ch" style="color: #20794D;
+background-color: null;
+font-style: inherit;">\n</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>value<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.2f}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"</span>, (value, top <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">*</span> <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.97</span>), xytext<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(dx, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0</span>), textcoords<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"offset points"</span>,</span>
+<span id="cb7-15">                fontsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">8</span>, color<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>theme().text_muted, va<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"top"</span>, ha<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>ha)</span>
+<span id="cb7-16">ax.annotate(<span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">f"</span><span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">{</span>false_pos_5<span class="sc" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">:.1%}</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;"> of independent pairs</span><span class="ch" style="color: #20794D;
+background-color: null;
+font-style: inherit;">\n</span><span class="ss" style="color: #20794D;
+background-color: null;
+font-style: inherit;">'cointegrated' at the DF 5% value"</span>,</span>
+<span id="cb7-17">            (DF_5 <span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span> <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.25</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.12</span>), xytext<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>(<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">-</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">150</span>, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">25</span>), textcoords<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"offset points"</span>, fontsize<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">8</span>,</span>
+<span id="cb7-18">            arrowprops<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>{<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"arrowstyle"</span>: <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"-"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"color"</span>: REFERENCE_LINE, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"lw"</span>: <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.8</span>})</span>
+<span id="cb7-19">ax.set_xlabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Dickey-Fuller t-ratio"</span>)</span>
+<span id="cb7-20">ax.set_ylabel(<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Density"</span>)</span>
+<span id="cb7-21">ax.legend(loc<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span><span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"upper right"</span>)</span>
+<span id="cb7-22">plt.show()</span></code></pre></div></div>
+</details>
+<div class="cell-output cell-output-display">
+<div id="fig-eg-critical" class="quarto-float quarto-figure quarto-figure-center anchored">
+<figure class="quarto-float quarto-float-fig figure">
+<div aria-describedby="fig-eg-critical-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<img src="https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index_files/figure-html/fig-eg-critical-output-1.png" width="833" height="369" class="figure-img">
+</div>
+<figcaption class="quarto-float-caption-bottom quarto-float-caption quarto-float-fig" id="fig-eg-critical-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Figure&nbsp;7: The critical-value trap. Distribution of the DF statistic on one random walk and on the Engle-Granger residuals of two independent random walks (250 observations, 20,000 samples). The shaded area is the share of independent pairs that look cointegrated at the DF 5% value.
+</figcaption>
+</figure>
+</div>
+</div>
+</div>
+<div class="cell" data-execution_count="10">
+<details class="code-fold">
+<summary>Code</summary>
+<div class="code-copy-outer-scaffold"><div class="sourceCode cell-code" id="cb8" style="background: #f1f3f5;"><pre class="sourceCode python code-with-copy"><code class="sourceCode python"><span id="cb8-1">pd.DataFrame(</span>
+<span id="cb8-2">    {</span>
+<span id="cb8-3">        <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"DF, one series (MacKinnon)"</span>: [df_crit(N_EG, <span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">1</span>, lv) <span class="cf" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">for</span> lv <span class="kw" style="color: #003B4F;
+background-color: null;
+font-weight: bold;
+font-style: inherit;">in</span> (<span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.01</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.05</span>, <span class="fl" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">0.10</span>)],</span>
+<span id="cb8-4">        <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Engle-Granger, two series (MacKinnon)"</span>: eg_mk,</span>
+<span id="cb8-5">        <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"Engle-Granger, simulated here"</span>: eg_sim,</span>
+<span id="cb8-6">    },</span>
+<span id="cb8-7">    index<span class="op" style="color: #5E5E5E;
+background-color: null;
+font-style: inherit;">=</span>[<span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"1%"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"5%"</span>, <span class="st" style="color: #20794D;
+background-color: null;
+font-style: inherit;">"10%"</span>],</span>
+<span id="cb8-8">).<span class="bu" style="color: null;
+background-color: null;
+font-style: inherit;">round</span>(<span class="dv" style="color: #AD0000;
+background-color: null;
+font-style: inherit;">2</span>)</span></code></pre></div></div>
+</details>
+<div id="tbl-critical" class="cell quarto-float quarto-figure quarto-figure-center anchored" data-execution_count="10">
+<figure class="quarto-float quarto-float-tbl figure">
+<figcaption class="quarto-float-caption-top quarto-float-caption quarto-float-tbl" id="tbl-critical-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+Table&nbsp;1: Critical values with a constant, 250 observations. The simulated Engle-Granger values match MacKinnon’s; the DF values are not appropriate for residuals.
+</figcaption>
+<div aria-describedby="tbl-critical-caption-0ceaefa1-69ba-4598-a22c-09a6ac19f8ca">
+<div class="cell-output cell-output-display" data-execution_count="10">
+<div>
+
+
+<table class="dataframe cell caption-top table table-sm table-striped small" data-border="1">
+<thead>
+<tr class="header">
+<th data-quarto-table-cell-role="th"></th>
+<th data-quarto-table-cell-role="th">DF, one series (MacKinnon)</th>
+<th data-quarto-table-cell-role="th">Engle-Granger, two series (MacKinnon)</th>
+<th data-quarto-table-cell-role="th">Engle-Granger, simulated here</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<th data-quarto-table-cell-role="th">1%</th>
+<td>-3.46</td>
+<td>-3.94</td>
+<td>-3.90</td>
+</tr>
+<tr class="even">
+<th data-quarto-table-cell-role="th">5%</th>
+<td>-2.87</td>
+<td>-3.36</td>
+<td>-3.36</td>
+</tr>
+<tr class="odd">
+<th data-quarto-table-cell-role="th">10%</th>
+<td>-2.57</td>
+<td>-3.06</td>
+<td>-3.06</td>
+</tr>
+</tbody>
+</table>
+
+</div>
+</div>
+</div>
+</figure>
+</div>
+</div>
+</section>
+<section id="caveats" class="level2">
+<h2 class="anchored" data-anchor-id="caveats">Caveats</h2>
+<ul>
+<li><strong>Ideal conditions.</strong> The shocks here are Gaussian and i.i.d., and the parameters of each model (<img src="https://latex.codecogs.com/png.latex?%5Cphi">, <img src="https://latex.codecogs.com/png.latex?%5Cbeta_2">, the mean of the spread) are the same for every observation. Real prices have fat tails, volatility clusters and structural breaks — a merger, a large share issue or a change in dividend policy can move the equilibrium for good — and all of these distort unit-root tests.</li>
+<li><strong>Low power with short samples.</strong> One year of daily data is enough to detect fast spreads but not slow ones (Figure&nbsp;5). A pair that fails the test is not necessarily unrelated.</li>
+<li><strong>The dependent variable matters.</strong> Engle-Granger results change with the direction of the regression: regressing <img src="https://latex.codecogs.com/png.latex?X"> on <img src="https://latex.codecogs.com/png.latex?Y"> is not the same as regressing <img src="https://latex.codecogs.com/png.latex?Y"> on <img src="https://latex.codecogs.com/png.latex?X">.</li>
+<li><strong>In-sample illustrations.</strong> The bands and the hedge ratio in Figure&nbsp;1 use the whole sample. A backtest must estimate them with past data only.</li>
+</ul>
+</section>
+<section id="next-questions" class="level2">
+<h2 class="anchored" data-anchor-id="next-questions">Next questions</h2>
+<ul>
+<li><strong>Does a real pair stay cointegrated out of sample?</strong> Engle-Granger with the right critical values, rolling re-estimation and trading costs.</li>
+<li><strong>With hundreds of pairs tested at once, how many “cointegrated” pairs are just luck?</strong> And does the profit of a pairs model come from cointegration at all?</li>
+</ul>
+</section>
+<section id="reproduce" class="level2">
+<h2 class="anchored" data-anchor-id="reproduce">Reproduce</h2>
+<ul>
+<li><strong>Idea card:</strong> <a href="https://github.com/gustavobjorgefo/investigatingseries/issues/18">issue #18</a></li>
+<li><strong>Data:</strong> none — every series is simulated from seed 2026</li>
+<li><strong>Code for this page:</strong> expand the cells above</li>
+<li><strong>Environment:</strong> Python 3.12, <code>requirements.txt</code></li>
+<li><strong>AI assistance:</strong> text and code drafted with Claude (Anthropic); rewritten, checked and run by me.</li>
+</ul>
+</section>
+
+
+<div id="quarto-appendix" class="default"><section id="appendix" class="level2 appendix"><h2 class="anchored quarto-appendix-heading">Appendix</h2><div class="quarto-appendix-contents">
+
+<section id="app-ar1" class="level3">
+<h3 class="anchored" data-anchor-id="app-ar1">A. Moments of the AR(1)</h3>
+<p>Take <img src="https://latex.codecogs.com/png.latex?X_t%20=%20%5Calpha%20+%20%5Cphi%20X_%7Bt-1%7D%20+%20%5Cvarepsilon_t">. If the series is stationary, its mean and variance are the same at <img src="https://latex.codecogs.com/png.latex?t"> and <img src="https://latex.codecogs.com/png.latex?t-1">. Since <img src="https://latex.codecogs.com/png.latex?%5Cvarepsilon_t"> is drawn after <img src="https://latex.codecogs.com/png.latex?X_%7Bt-1%7D"> is formed, the two are independent, and</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0A%5Cmu%20=%20%5Calpha%20+%20%5Cphi%20%5Cmu%20%5C;%5CRightarrow%5C;%20%5Cmu%20=%20%5Cfrac%7B%5Calpha%7D%7B1-%5Cphi%7D,%20%5Cqquad%20v%20=%20%5Cphi%5E2%20v%20+%20%5Csigma%5E2%20%5C;%5CRightarrow%5C;%20v%20=%20%5Cfrac%7B%5Csigma%5E2%7D%7B1-%5Cphi%5E2%7D.%0A"></p>
+<p>For the autocorrelation, substitute backwards <img src="https://latex.codecogs.com/png.latex?s"> times:</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0AX_t%20-%20%5Cmu%20=%20%5Cphi%5Es%20(X_%7Bt-s%7D%20-%20%5Cmu)%20+%20%5Csum_%7Bi=0%7D%5E%7Bs-1%7D%20%5Cphi%5Ei%20%5Cvarepsilon_%7Bt-i%7D%20.%0A"></p>
+<p>The sum contains only shocks that came after <img src="https://latex.codecogs.com/png.latex?X_%7Bt-s%7D">, so it is independent of it, and</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0A%5Ctext%7Bcov%7D(X_t,%20X_%7Bt-s%7D)%20=%20%5Cphi%5Es%20v,%20%5Cqquad%20%5Ctext%7Bcorr%7D(X_t,%20X_%7Bt-s%7D)%20=%20%5Cphi%5Es%20.%0A"></p>
+<p>With <img src="https://latex.codecogs.com/png.latex?%7C%5Cphi%7C%20%5Cge%201"> the variance would have to be infinite or negative, so there is no stationary solution. Conversely, with <img src="https://latex.codecogs.com/png.latex?%7C%5Cphi%7C%20%3C%201">, letting <img src="https://latex.codecogs.com/png.latex?s%20%5Cto%20%5Cinfty"> gives</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0AX_t%20=%20%5Cmu%20+%20%5Csum_%7Bi%20%5Cge%200%7D%20%5Cphi%5Ei%20%5Cvarepsilon_%7Bt-i%7D,%20%5Cqquad%20V%5BX_t%5D%20=%20%5Csigma%5E2%20%5Csum_%7Bi%20%5Cge%200%7D%20%5Cphi%5E%7B2i%7D%20=%20%5Cfrac%7B%5Csigma%5E2%7D%7B1%20-%20%5Cphi%5E2%7D%20%3C%20%5Cinfty%20,%0A"></p>
+<p>so a stationary solution exists.</p>
+</section>
+<section id="app-df" class="level3">
+<h3 class="anchored" data-anchor-id="app-df">B. The Dickey-Fuller regression</h3>
+<p>Subtract <img src="https://latex.codecogs.com/png.latex?X_%7Bt-1%7D"> from both sides of the AR(1):</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0A%5Cbegin%7Baligned%7D%0AX_t%20-%20X_%7Bt-1%7D%20&amp;=%20%5Calpha%20+%20(%5Cphi%20-%201)%20X_%7Bt-1%7D%20+%20%5Cvarepsilon_t%20%5C%5C%0A%5CDelta%20X_t%20&amp;=%20%5Calpha%20+%20%5Cbeta%20X_%7Bt-1%7D%20+%20%5Cvarepsilon_t,%20%5Cqquad%20%5Cbeta%20=%20%5Cphi%20-%201%20.%0A%5Cend%7Baligned%7D%0A"></p>
+<p>This is the same model and the same OLS fit: <img src="https://latex.codecogs.com/png.latex?%5Chat%5Cbeta%20=%20%5Chat%5Cphi%20-%201">, with identical residuals and standard error, so the t-ratio for <img src="https://latex.codecogs.com/png.latex?%5Cbeta%20=%200"> equals the t-ratio for <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%201">. In terms of <img src="https://latex.codecogs.com/png.latex?%5Cbeta">:</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0A%5Cbegin%7Baligned%7D%0A%5Ctext%7Bunit%20root:%7D%20%5Cquad%20&amp;%20%5Cphi%20=%201%20%5Ciff%20%5Cbeta%20=%200%20%5C%5C%0A%5Ctext%7Bstationary:%7D%20%5Cquad%20&amp;%20%7C%5Cphi%7C%20%3C%201%20%5Ciff%20-2%20%3C%20%5Cbeta%20%3C%200%20%5Cquad%20(%5Ctext%7Bin%20practice%20%7D%20%5Cbeta%20%3C%200)%0A%5Cend%7Baligned%7D%0A"></p>
+<p>Adding <img src="https://latex.codecogs.com/png.latex?q"> lags of <img src="https://latex.codecogs.com/png.latex?%5CDelta%20X_t"> gives the ADF(<img src="https://latex.codecogs.com/png.latex?q">) regression:</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0A%5CDelta%20X_t%20=%20%5Calpha%20+%20%5Cbeta%20X_%7Bt-1%7D%20+%20%5Cgamma_1%20%5CDelta%20X_%7Bt-1%7D%20+%20%5Cdots%20+%20%5Cgamma_q%20%5CDelta%20X_%7Bt-q%7D%20+%20%5Cvarepsilon_t%20.%0A"></p>
+</section>
+<section id="c.-half-life" class="level3">
+<h3 class="anchored" data-anchor-id="c.-half-life">C. Half-life</h3>
+<p>Let <img src="https://latex.codecogs.com/png.latex?d_t%20=%20X_t%20-%20%5Cmu"> be the deviation from the mean. Substituting forward,</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0Ad_%7Bt+h%7D%20=%20%5Cphi%5Eh%20d_t%20+%20%5Csum_%7Bi=0%7D%5E%7Bh-1%7D%20%5Cphi%5Ei%20%5Cvarepsilon_%7Bt+h-i%7D%20,%0A"></p>
+<p>and the future shocks have mean zero, so</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0AE%5Bd_%7Bt+h%7D%20%5Cmid%20d_t%5D%20=%20%5Cphi%5Eh%20d_t%20.%0A"></p>
+<p>The half-life is the <img src="https://latex.codecogs.com/png.latex?h"> at which the expected deviation is half of today’s; for <img src="https://latex.codecogs.com/png.latex?0%20%3C%20%5Cphi%20%3C%201">,</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0A%5Cphi%5Eh%20=%20%5Ctfrac%7B1%7D%7B2%7D%20%5C;%5CRightarrow%5C;%20h%20=%20%5Cfrac%7B%5Cln(1/2)%7D%7B%5Cln%20%5Cphi%7D%20=%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cln%20%5Cphi%7D%20%5Ctext%7B%20periods%7D,%0A"></p>
+<p>or <img src="https://latex.codecogs.com/png.latex?h%5C,%5CDelta%20t"> in calendar time (<img src="https://latex.codecogs.com/png.latex?%5CDelta%20t"> = 1 day here). From the DF regression, <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%201%20+%20%5Cbeta">, so</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0Ah%20=%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cln(1%20+%20%5Cbeta)%7D%20%5C;%5Capprox%5C;%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cbeta%7D%20%5Cqquad%20%5Ctext%7Bwhen%20%7D%20%5Cbeta%20%5Ctext%7B%20is%20small.%7D%0A"></p>
+<p>The approximation overstates <img src="https://latex.codecogs.com/png.latex?h"> by a factor of about <img src="https://latex.codecogs.com/png.latex?1%20+%20%7C%5Cbeta%7C/2">, roughly a third of a day (13.9 instead of 13.5 days for <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%200.95">).</p>
+</section>
+<section id="app-ou" class="level3">
+<h3 class="anchored" data-anchor-id="app-ou">D. Ornstein-Uhlenbeck and the AR(1)</h3>
+<p>The OU equation (Equation&nbsp;10) has an exact solution over a step <img src="https://latex.codecogs.com/png.latex?%5CDelta%20t">:</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0AZ_%7Bt+%5CDelta%20t%7D%20=%20%5Ctheta%20+%20e%5E%7B-%5Ckappa%20%5CDelta%20t%7D(Z_t%20-%20%5Ctheta)%20+%20%5Ceta_t,%20%5Cqquad%20%5Ceta_t%20%5C%20%5Ctext%7Bi.i.d.%20normal.%7D%0A"></p>
+<p>This is an AR(1) with <img src="https://latex.codecogs.com/png.latex?%5Cphi%20=%20e%5E%7B-%5Ckappa%20%5CDelta%20t%7D">, so the half-life is the same in discrete and continuous time:</p>
+<p><img src="https://latex.codecogs.com/png.latex?%0Ah%20=%20-%5Cfrac%7B%5Cln%202%7D%7B%5Cln%20%5Cphi%7D%5C,%5CDelta%20t%20=%20-%5Cfrac%7B%5Cln%202%7D%7B-%5Ckappa%20%5CDelta%20t%7D%5C,%5CDelta%20t%20=%20%5Cfrac%7B%5Cln%202%7D%7B%5Ckappa%7D%20.%0A"></p>
+<p>Other discretizations give slightly different values of <img src="https://latex.codecogs.com/png.latex?%5Cphi">:</p>
+<table class="caption-top table">
+<colgroup>
+<col style="width: 50%">
+<col style="width: 50%">
+</colgroup>
+<thead>
+<tr class="header">
+<th>Discretization</th>
+<th><img src="https://latex.codecogs.com/png.latex?%5Cphi"></th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>Exact (above)</td>
+<td><img src="https://latex.codecogs.com/png.latex?e%5E%7B-%5Ckappa%20%5CDelta%20t%7D"></td>
+</tr>
+<tr class="even">
+<td>Alexander, eq. II.5.41 (<img src="https://latex.codecogs.com/png.latex?%5CDelta%20t%20=%201">)</td>
+<td><img src="https://latex.codecogs.com/png.latex?1%20/%20(1%20+%20%5Ckappa)"></td>
+</tr>
+<tr class="odd">
+<td>Simplest (Euler); gives the approximation of Appendix C</td>
+<td><img src="https://latex.codecogs.com/png.latex?1%20-%20%5Ckappa%20%5CDelta%20t"></td>
+</tr>
+</tbody>
+</table>
+<p>All agree for small <img src="https://latex.codecogs.com/png.latex?%5Ckappa%20%5CDelta%20t">, and mean reversion is the same condition in every version: <img src="https://latex.codecogs.com/png.latex?%5Ckappa%20%3E%200">, that is, <img src="https://latex.codecogs.com/png.latex?%5Cphi%20%3C%201">.</p>
+</section>
+<section id="e.-notes-on-the-sources" class="level3">
+<h3 class="anchored" data-anchor-id="e.-notes-on-the-sources">E. Notes on the sources</h3>
+<div class="callout callout-style-default callout-note callout-titled" title="Notes for readers of the sources">
+<div class="callout-header d-flex align-content-center collapsed" data-bs-toggle="collapse" data-bs-target=".callout-3-contents" aria-controls="callout-3" aria-expanded="false" aria-label="Toggle callout">
+<div class="callout-icon-container">
+<i class="callout-icon"></i>
+</div>
+<div class="callout-title-container flex-fill">
+<span class="screen-reader-only">Note</span>Notes for readers of the sources
+</div>
+<div class="callout-btn-toggle d-inline-block border-0 py-1 ps-1 pe-0 float-end"><i class="callout-toggle"></i></div>
+</div>
+<div id="callout-3" class="callout-3-contents callout-collapse collapse">
+<div class="callout-body-container callout-body">
+<ul>
+<li><strong>Alexander, Table II.5.2.</strong> The book labels the rows of this table by the number of lags of the ADF test, but the values match MacKinnon’s critical values by number of <em>variables</em>: row 1 is the plain DF test on one series (−2.86 at 5%), row 2 is Engle-Granger with two series (−3.34 at 5%; −3.36 with 250 observations, as in Table&nbsp;1), and so on. The ADF critical values themselves barely depend on the number of lags. Read the rows as the number of variables in the cointegrating regression, which makes it exactly the table needed for Engle-Granger. This also affects Example II.5.8: with the usual ADF critical values (about −2.87 at 5%), the ADF(2) statistics there (−2.98 and −2.96) still reject a unit root at 5%.</li>
+<li><strong>Dr.&nbsp;Nickel, part 3.</strong> The QUAL3/RENT3 example compares the residual statistic (−4.60) with the DF values (−2.87 at 5%, −3.44 at 1%). The conclusion survives the Engle-Granger value (about −3.9 at 1%), but the method needs the Engle-Granger table, as he acknowledges in the comments of the post. The same issue matters more in part 4, where many pairs are tested at once.</li>
+</ul>
+</div>
+</div>
+</div>
+</section>
+<section id="references" class="level3">
+<h3 class="anchored" data-anchor-id="references">References</h3>
+<ul>
+<li>Alexander, C. (2008). <em>Market Risk Analysis, Vol. II: Practical Financial Econometrics</em>, ch.&nbsp;II.5. Wiley.</li>
+<li>Dr.&nbsp;Nickel (2015–2016). <em>Long-Short através de Cointegração</em>, parts <a href="https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-1/">1</a>, <a href="https://drnickel.wordpress.com/2015/03/15/long-short-atraves-de-cointegracao-parte-2/">2</a>, <a href="https://drnickel.wordpress.com/2015/04/03/long-short-atraves-de-cointegracao-parte-3/">3</a> and <a href="https://drnickel.wordpress.com/2016/11/05/long-short-atraves-de-cointegracao-parte-4/">4</a>.</li>
+<li>Engle, R. F. &amp; Granger, C. W. J. (1987). Co-integration and error correction: representation, estimation, and testing. <em>Econometrica</em>, 55(2).</li>
+<li>Granger, C. W. J. &amp; Newbold, P. (1974). Spurious regressions in econometrics. <em>Journal of Econometrics</em>, 2(2).</li>
+<li>MacKinnon, J. G. (2010). Critical values for cointegration tests. Queen’s Economics Department Working Paper No.&nbsp;1227.</li>
+<li>Murray, M. P. (1994). A drunk and her dog: an illustration of cointegration and error correction. <em>The American Statistician</em>, 48(1).</li>
+<li>Phillips, P. C. B. (1986). Understanding spurious regressions in econometrics. <em>Journal of Econometrics</em>, 33(3).</li>
+<li>Stock, J. H. &amp; Watson, M. W. (1988). Testing for common trends. <em>Journal of the American Statistical Association</em>, 83(404).</li>
+</ul>
+
+
+<!-- -->
+
+</section>
+</div></section></div> ]]></description>
+  <category>primer</category>
+  <category>cointegration</category>
+  <category>time-series</category>
+  <guid>https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/</guid>
+  <pubDate>Sat, 05 Dec 2026 15:00:00 GMT</pubDate>
+</item>
 <item>
   <title>Investigating Series #5 – PCA on the Brazilian Yield Curve</title>
   <link>https://gustavobjorgefo.github.io/investigatingseries/posts/005-br-yield-curve-pca/</link>

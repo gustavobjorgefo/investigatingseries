@@ -2,6 +2,7 @@
   {
     "listing": "/index.html",
     "items": [
+      "/posts/006-cointegration-primer/index.html",
       "/posts/005-br-yield-curve-pca/index.html"
     ]
   }

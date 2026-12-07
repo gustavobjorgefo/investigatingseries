@@ -1,11 +1,15 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url>
-    <loc>https://gustavobjorgefo.github.io/investigatingseries/posts/005-br-yield-curve-pca/index.html</loc>
-    <lastmod>2026-10-31T17:38:57.160Z</lastmod>
+    <loc>https://gustavobjorgefo.github.io/investigatingseries/posts/006-cointegration-primer/index.html</loc>
+    <lastmod>2026-12-07T11:45:30.309Z</lastmod>
   </url>
   <url>
     <loc>https://gustavobjorgefo.github.io/investigatingseries/index.html</loc>
     <lastmod>2026-10-31T17:38:57.157Z</lastmod>
+  </url>
+  <url>
+    <loc>https://gustavobjorgefo.github.io/investigatingseries/posts/005-br-yield-curve-pca/index.html</loc>
+    <lastmod>2026-10-31T17:38:57.160Z</lastmod>
   </url>
 </urlset>
